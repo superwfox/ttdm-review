@@ -49,9 +49,8 @@ seed.sql
 
 #client
 client
-
+*.sql
 font
-
 reference
 
 package-lock.json
