@@ -51,7 +51,9 @@ const hasNicknameRecord = ref(false)
 
 const scrollerRef = ref(null)
 
-// Most-used titan across all loaded matches — drives DotMatrix on the right
+// Most-used titan across all loaded matches — drives DotMatrix on the right.
+// Returns null when no real-titan samples are found (e.g. timelines all empty
+// or pilot-only) so the dot matrix + name suffix can be hidden entirely.
 const dominantTitan = computed(() => {
   const counts = {}
   for (const m of matches.value) {
@@ -63,7 +65,7 @@ const dominantTitan = computed(() => {
       }
     }
   }
-  let max = 0, top = 'legion'
+  let max = 0, top = null
   for (const [k, v] of Object.entries(counts)) {
     if (v > max) { max = v; top = k }
   }
@@ -511,13 +513,13 @@ watch(matches, () => nextTick(updateFocus), { deep: false })
       <!-- Right region — fixed dot matrix + search line -->
       <aside class="right-col">
         <div class="dot-wrap">
-          <DotMatrix :titanType="dominantTitan" />
+          <DotMatrix v-if="dominantTitan" :titanType="dominantTitan" />
         </div>
         <div class="search-wrap">
           <SearchLine
             v-model="searchName"
             :loading="loading"
-            :titanName="matches.length > 0 ? (TITANS[dominantTitan]?.name || '') : ''"
+            :titanName="dominantTitan ? (TITANS[dominantTitan]?.name || '') : ''"
             @search="search"
           />
         </div>
