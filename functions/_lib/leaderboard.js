@@ -61,7 +61,19 @@ export function computeTitanStatsFromSamples(samples, hasDamage) {
 }
 
 export async function insertTitanStats(db, matchId, uploader, rows) {
-  if (!rows.length) return
+  // Even when the player never piloted a real titan in this match, we must
+  // still mark the (match, uploader) pair as processed — otherwise the admin
+  // backfill's NOT EXISTS query keeps re-fetching it and the loop spins.
+  // Sentinel titan_type='_none_' is not in REAL_TITANS so it's invisible to
+  // every leaderboard SELECT.
+  if (!rows.length) {
+    await db.prepare(
+      `INSERT OR IGNORE INTO timeline_titan_stats
+       (match_id, uploader_name, titan_type, sample_count, damage, deaths, has_damage_data)
+       VALUES (?, ?, '_none_', 0, 0, 0, 0)`
+    ).bind(matchId, uploader).run()
+    return
+  }
   const stmt = db.prepare(
     `INSERT OR IGNORE INTO timeline_titan_stats
      (match_id, uploader_name, titan_type, sample_count, damage, deaths, has_damage_data)
