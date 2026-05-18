@@ -56,3 +56,6 @@ reference
 
 package-lock.json
 
+
+# Local-only admin runner (contains ADMIN_TOKEN — must match the secret on CF)
+scripts/run-backfill.js

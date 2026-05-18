@@ -1,12 +1,21 @@
 <script setup>
+import ViewSwitcher from './ViewSwitcher.vue'
+
+const view = defineModel('view', { required: true })
+defineProps({
+  viewOptions: { type: Array, required: true }
+})
 </script>
 
 <template>
   <div class="brand-bar">
     <div class="brand-mask"></div>
     <div class="brand-text">
-      <div class="brand-title">Titanfall2-Review</div>
-      <div class="brand-sub">MADE BY SUDARK</div>
+      <div class="brand-titles">
+        <div class="brand-title">Titanfall2-Review</div>
+        <div class="brand-sub">MADE BY SUDARK</div>
+      </div>
+      <ViewSwitcher v-model="view" :options="viewOptions" class="brand-switcher" />
     </div>
   </div>
 </template>
@@ -48,6 +57,14 @@
   left: 36px;
   z-index: 2;
   letter-spacing: 1px;
+  display: flex;
+  align-items: center;
+  gap: 20px;
+}
+
+.brand-titles {
+  display: flex;
+  flex-direction: column;
 }
 
 .brand-title {
@@ -62,5 +79,9 @@
   color: rgba(var(--fg-rgb), 0.5);
   letter-spacing: 2px;
   margin-top: 8px;
+}
+
+.brand-switcher {
+  align-self: center;
 }
 </style>

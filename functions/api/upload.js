@@ -1,3 +1,6 @@
+import { computeTitanStatsFromSamples, insertTitanStats, refreshLeaderboard } from '../_lib/leaderboard.js'
+import { parseBinaryTimeline, parseATTBinaryTimeline } from '../_lib/timeline.js'
+
 function parseUploaderName(filename) {
   const base = filename.replace(/\.(csv|bin|dat|txt)$/i, '')
   // Match both HH-MM and HH-MM-SS timestamp formats; optional _att infix; players/timeline/meta slot
@@ -9,30 +12,6 @@ function isATTFilename(filename) {
   return /_att_(players|timeline|meta)\.(csv|bin|dat|txt)$/i.test(filename || '')
 }
 
-// 14-byte ATT sample: sampleNum(2) health(2) titanIdx(1) doomed(1)
-// dKills(1) dDeaths(1) dScore(2) teamScore(2) enemyScore(2) — all little-endian
-function parseATTBinaryTimeline(base64Str) {
-  const raw = atob(base64Str)
-  const len = raw.length
-  if (len % 14 !== 0) return null
-  const samples = []
-  for (let i = 0; i < len; i += 14) {
-    const b = idx => raw.charCodeAt(i + idx)
-    samples.push({
-      sample_num: b(0) | (b(1) << 8),
-      health: b(2) | (b(3) << 8),
-      titan_type: b(4),
-      is_doomed: b(5) === 1 ? 1 : 0,
-      delta_kills: b(6),
-      delta_deaths: b(7),
-      delta_score: b(8) | (b(9) << 8),
-      team_score: b(10) | (b(11) << 8),
-      enemy_score: b(12) | (b(13) << 8)
-    })
-  }
-  return samples
-}
-
 function parseCSV(text) {
   const lines = text.trim().split('\n')
   const headers = lines[0].split(',').map(h => h.trim())
@@ -42,31 +21,6 @@ function parseCSV(text) {
     headers.forEach((h, i) => { obj[h] = values[i] })
     return obj
   })
-}
-
-function parseBinaryTimeline(base64Str) {
-  const raw = atob(base64Str)
-  const len = raw.length
-  const is9 = len % 9 === 0
-  const is7 = len % 7 === 0
-  if (!is9 && !is7) return null
-  const step = is9 ? 9 : 7
-  const samples = []
-  for (let i = 0; i < len; i += step) {
-    const b = idx => raw.charCodeAt(i + idx)
-    const s = {
-      sample_num: b(0) | (b(1) << 8),
-      health: b(2) | (b(3) << 8),
-      titan_type: b(4),
-      is_doomed: b(5) === 1 ? 1 : 0
-    }
-    if (is9) {
-      s.delta_damage = b(6) | (b(7) << 8)
-      s.delta_kills = b(8)
-    }
-    samples.push(s)
-  }
-  return samples
 }
 
 async function hashPlayers(playersText) {
@@ -261,6 +215,15 @@ export async function onRequestPost(context) {
         await db.prepare(
           'INSERT INTO timelines (match_id, uploader_name, sample_detail, score_rank) VALUES (?, ?, ?, ?)'
         ).bind(attMatch.id, uploader, timeline_bin, scoreRank).run()
+
+        try {
+          const stats = computeTitanStatsFromSamples(attTimeline, false)
+          await insertTitanStats(db, attMatch.id, uploader, stats)
+          context.waitUntil(refreshLeaderboard(env, uploader))
+        } catch (e) {
+          // Leaderboard maintenance must not break uploads
+          console.error('Leaderboard post-write (ATT) failed:', e)
+        }
       }
 
       const attExistingNick = await db.prepare(
@@ -352,6 +315,15 @@ export async function onRequestPost(context) {
       await db.prepare(
         'INSERT INTO timelines (match_id, uploader_name, sample_detail) VALUES (?, ?, ?)'
       ).bind(match.id, uploader, timeline_bin).run()
+
+      try {
+        const hasDamage = timelineData.length > 0 && 'delta_damage' in timelineData[0]
+        const stats = computeTitanStatsFromSamples(timelineData, hasDamage)
+        await insertTitanStats(db, match.id, uploader, stats)
+        context.waitUntil(refreshLeaderboard(env, uploader))
+      } catch (e) {
+        console.error('Leaderboard post-write (TDM) failed:', e)
+      }
     }
 
     // Record IP -> playerName mapping for nickname system

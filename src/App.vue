@@ -20,21 +20,17 @@ import MatchCard from './components/MatchCard.vue'
 import ATTMatchCard from './components/ATTMatchCard.vue'
 import SummaryCard from './components/SummaryCard.vue'
 import NicknameModal from './components/NicknameModal.vue'
+import RecommendView from './components/RecommendView.vue'
+import { TITANS } from './titans.js'
 
 ChartJS.register(LineElement, PointElement, LinearScale, CategoryScale, BarElement, BarController, LineController, Filler, Tooltip)
 ChartJS.defaults.font.family = "'ZhuoKai', sans-serif"
 
-const TITANS = {
-  legion:    { name: '軍團',   color: '#00e5ff', icon: '/titans/legion_s.png',    banners: ['/titans/legion_b.png'] },
-  ronin:     { name: '浪人',   color: '#ffd600', icon: '/titans/ronin_s.png',     banners: ['/titans/ronin_b.png'] },
-  northstar: { name: '北極星', color: '#448aff', icon: '/titans/northstar_s.png', banners: ['/titans/northstar_b.png'] },
-  scorch:    { name: '烈焰',   color: '#ff9100', icon: '/titans/scorch_s.png',    banners: ['/titans/scorch_b.png'] },
-  tone:      { name: '強力',   color: '#c6ff00', icon: '/titans/tone_s.png',      banners: ['/titans/tone_b.png'] },
-  monarch:   { name: '帝王',   color: '#d500f9', icon: '/titans/monarch_s.png',   banners: ['/titans/monarch_b.png'] },
-  ion:       { name: '離子',   color: '#ff1744', icon: '/titans/ion_s.png',       banners: ['/titans/ion_b.png'] },
-  pilot:     { name: '鐵馭',   color: '#aaaaaa', icon: null, banners: [] },
-  unknown:   { name: '',       color: '#333333', icon: null, banners: [] }
-}
+const VIEW_OPTIONS = [
+  { value: 'query', label: '查询' },
+  { value: 'recommend', label: '推荐' }
+]
+const currentView = ref('query')
 
 function getTitanColor(type) {
   return TITANS[type]?.color || '#ffffff'
@@ -128,6 +124,13 @@ async function search() {
     loading.value = false
     nextTick(updateFocus)
   }
+}
+
+function onRecommendSearch(playerName) {
+  if (!playerName) return
+  searchName.value = playerName
+  currentView.value = 'query'
+  search()
 }
 
 async function loadMore() {
@@ -447,9 +450,9 @@ watch(matches, () => nextTick(updateFocus), { deep: false })
 <template>
   <div class="app-root">
     <ScanlineBackground />
-    <BrandLabel />
+    <BrandLabel v-model:view="currentView" :viewOptions="VIEW_OPTIONS" />
 
-    <main class="layout">
+    <main v-if="currentView === 'query'" class="layout">
       <!-- Left region — scroller -->
       <section class="left-col">
         <div
@@ -520,6 +523,7 @@ watch(matches, () => nextTick(updateFocus), { deep: false })
         </div>
       </aside>
     </main>
+    <RecommendView v-else @search="onRecommendSearch" />
 
     <NicknameModal
       v-if="showNicknameModal"
