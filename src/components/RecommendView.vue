@@ -6,6 +6,11 @@ const emit = defineEmits(['search'])
 
 const loading = ref(true)
 const boards = ref({})
+const activeTitan = ref(null)
+
+function toggleStrip(t) {
+  activeTitan.value = activeTitan.value === t ? null : t
+}
 
 function formatTime(seconds) {
   if (seconds == null || seconds < 0) return '—'
@@ -64,7 +69,9 @@ onMounted(async () => {
         v-for="t in RECOMMEND_TITAN_ORDER"
         :key="t"
         class="strip"
+        :class="{ 'is-active': activeTitan === t }"
         :style="{ backgroundImage: `url(${TITANS[t].banners[0]})` }"
+        @click="toggleStrip(t)"
       >
         <div class="strip-mask"></div>
         <div class="strip-blur"></div>
@@ -84,7 +91,7 @@ onMounted(async () => {
                     :key="`a${r.rank}`"
                     class="bar-row"
                     title="点击查看详细战绩"
-                    @click="jumpToQuery(r.player_name)"
+                    @click.stop="jumpToQuery(r.player_name)"
                   >
                     <div class="bar-card">
                       <div
@@ -109,7 +116,7 @@ onMounted(async () => {
                     :key="`p${r.rank}`"
                     class="bar-row"
                     title="点击查看详细战绩"
-                    @click="jumpToQuery(r.player_name)"
+                    @click.stop="jumpToQuery(r.player_name)"
                   >
                     <div class="bar-card">
                       <div
@@ -165,14 +172,15 @@ onMounted(async () => {
   background-repeat: no-repeat;
   border-radius: 10px;
   overflow: hidden;
-  cursor: default;
+  cursor: pointer;
   transition:
     flex-grow 0.45s cubic-bezier(0.5, 0, 0.2, 1),
     filter 0.3s ease;
   filter: brightness(0.78) saturate(0.9);
 }
 
-.strip:hover {
+.strip:hover,
+.strip.is-active {
   flex-grow: 2.4;
   filter: brightness(1.05) saturate(1);
 }
@@ -201,7 +209,8 @@ onMounted(async () => {
   pointer-events: none;
 }
 
-.strip:hover .strip-blur {
+.strip:hover .strip-blur,
+.strip.is-active .strip-blur {
   opacity: 1;
 }
 
@@ -252,7 +261,8 @@ onMounted(async () => {
   overflow: hidden;
 }
 
-.strip:hover .strip-body {
+.strip:hover .strip-body,
+.strip.is-active .strip-body {
   opacity: 1;
   transform: translateY(0);
 }
@@ -407,7 +417,8 @@ onMounted(async () => {
     flex: 0 0 200px;
   }
 
-  .strip:hover {
+  .strip:hover,
+  .strip.is-active {
     flex-grow: 0;
     flex-basis: 360px;
   }
