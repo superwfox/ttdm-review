@@ -102,4 +102,16 @@ function select(value) {
   color: rgb(var(--bg-rgb));
   font-weight: 600;
 }
+
+@media (max-width: 640px) {
+  .view-switcher {
+    height: 30px;
+    grid-template-columns: repeat(var(--n), minmax(54px, 1fr));
+  }
+  .option {
+    padding: 0 12px;
+    font-size: 12px;
+    letter-spacing: 0.5px;
+  }
+}
 </style>

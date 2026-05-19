@@ -660,12 +660,22 @@ watch(matches, () => nextTick(updateFocus), { deep: false })
 
 /* Responsive — stack on narrow viewports */
 @media (max-width: 900px) {
-  .app-root { height: auto; overflow: auto; }
-  .layout { grid-template-columns: 1fr; height: auto; }
-  .left-col { height: auto; padding-top: 100px; }
-  .scroller { height: auto; overflow-y: visible; scroll-snap-type: none; padding-bottom: 24px; }
+  .app-root { height: auto; overflow-x: hidden; overflow-y: auto; max-width: 100vw; }
+  .layout { grid-template-columns: 1fr; height: auto; max-width: 100%; }
+  .left-col { height: auto; padding-top: 100px; max-width: 100%; overflow-x: hidden; }
+  .scroller {
+    height: auto;
+    overflow-x: hidden;
+    overflow-y: visible;
+    scroll-snap-type: none;
+    padding-left: 16px;
+    padding-right: 16px;
+    padding-bottom: 24px;
+    max-width: 100%;
+    box-sizing: border-box;
+  }
   .scroller::before { display: none; }
   .slot { transform: none; opacity: 1; }
-  .right-col { height: 60vh; padding: 12px 20px 20px 20px; }
+  .right-col { height: 60vh; padding: 12px 20px 20px 20px; max-width: 100%; }
 }
 </style>

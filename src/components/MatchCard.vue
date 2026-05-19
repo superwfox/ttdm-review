@@ -723,6 +723,35 @@ const chartKey = computed(() =>
 }
 
 @media (max-width: 640px) {
+  .card {
+    max-width: 100%;
+  }
+
+  .card-content {
+    padding: 18px 14px;
+  }
+
+  .card-banner {
+    height: 220px;
+  }
+
+  .avg {
+    font-size: 36px;
+  }
+
+  .titan-icon {
+    width: 44px;
+    height: 44px;
+  }
+
+  .stat-row {
+    gap: 18px;
+  }
+
+  .stat-value {
+    font-size: 17px;
+  }
+
   .player-row {
     grid-template-columns: minmax(0, 1.4fr) repeat(4, minmax(42px, 0.7fr));
     gap: 8px;

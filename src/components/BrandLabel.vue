@@ -84,4 +84,30 @@ defineProps({
 .brand-switcher {
   align-self: center;
 }
+
+@media (max-width: 640px) {
+  .brand-text {
+    left: 20px;
+    right: 12px;
+    gap: 8px;
+  }
+  .brand-title {
+    font-size: 20px;
+  }
+  .brand-sub {
+    font-size: 10px;
+    margin-top: 6px;
+  }
+  .brand-titles {
+    min-width: 0;
+  }
+  /* Center the switcher in the space between the title's right edge and the */
+  /* viewport's right edge — double-auto margin claims the leftover space    */
+  /* equally on both sides of the switcher inside the flex row.              */
+  .brand-switcher {
+    margin-left: auto;
+    margin-right: auto;
+    flex-shrink: 0;
+  }
+}
 </style>
