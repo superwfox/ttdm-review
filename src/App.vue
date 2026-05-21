@@ -30,7 +30,7 @@ const VIEW_OPTIONS = [
   { value: 'query', label: '查询' },
   { value: 'recommend', label: '推荐' }
 ]
-const currentView = ref('query')
+const currentView = ref('recommend')
 
 function getTitanColor(type) {
   return TITANS[type]?.color || '#ffffff'
