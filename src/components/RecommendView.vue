@@ -138,6 +138,22 @@ onMounted(async () => {
         </div>
       </div>
     </div>
+    <div class="below-section">
+      <div class="below-card">
+        <img src="/qrcode.png" alt="入群二维码" class="below-qr" />
+        <div class="below-copy">
+          <div class="below-meta">JOIN&nbsp;·&nbsp;COMMUNITY</div>
+          <div class="below-title">核电池技术与研究学院</div>
+          <div class="below-sub">加群反馈问题 / 加群结识更多大佬</div>
+          <a
+            href="https://qm.qq.com/q/ywbm1cT1p6"
+            target="_blank"
+            rel="noopener noreferrer"
+            class="below-link"
+          >qm.qq.com/q/ywbm1cT1p6</a>
+        </div>
+      </div>
+    </div>
   </div>
 </template>
 
@@ -146,10 +162,11 @@ onMounted(async () => {
   width: 100%;
   height: 100vh;
   padding-top: 140px;
-  padding-bottom: 40px;
   box-sizing: border-box;
   overflow-y: auto;
   scrollbar-width: none;
+  display: flex;
+  flex-direction: column;
 }
 
 .recommend-view::-webkit-scrollbar {
@@ -161,6 +178,7 @@ onMounted(async () => {
   height: 600px;
   gap: 4px;
   padding: 0 28px;
+  flex-shrink: 0;
 }
 
 .strip {
@@ -232,6 +250,7 @@ onMounted(async () => {
   align-items: center;
   gap: 6px;
   flex-shrink: 0;
+  transition: gap 0.35s cubic-bezier(0.5, 0, 0.2, 1);
 }
 
 .strip-icon {
@@ -239,6 +258,9 @@ onMounted(async () => {
   height: 48px;
   object-fit: cover;
   border-radius: 6px;
+  transition:
+    width 0.35s cubic-bezier(0.5, 0, 0.2, 1),
+    height 0.35s cubic-bezier(0.5, 0, 0.2, 1);
 }
 
 .strip-name {
@@ -246,6 +268,26 @@ onMounted(async () => {
   font-weight: 700;
   letter-spacing: 2px;
   text-shadow: 0 2px 6px rgba(0, 0, 0, 0.6);
+  transition:
+    font-size 0.35s cubic-bezier(0.5, 0, 0.2, 1),
+    letter-spacing 0.35s cubic-bezier(0.5, 0, 0.2, 1);
+}
+
+.strip:hover .strip-icon,
+.strip.is-active .strip-icon {
+  width: 60px;
+  height: 60px;
+}
+
+.strip:hover .strip-name,
+.strip.is-active .strip-name {
+  font-size: 19px;
+  letter-spacing: 3px;
+}
+
+.strip:hover .strip-head,
+.strip.is-active .strip-head {
+  gap: 10px;
 }
 
 .strip-body {
@@ -401,6 +443,92 @@ onMounted(async () => {
   font-weight: 600;
 }
 
+/* ── Below section — gradient to black + group invite link ────── */
+
+.below-section {
+  flex: 1;
+  min-height: 260px;
+  padding: 80px 24px 40px;
+  background: linear-gradient(
+    180deg,
+    rgb(var(--bg-rgb)) 0%,
+    #000 55%,
+    #000 100%
+  );
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  text-align: center;
+  box-sizing: border-box;
+}
+
+.below-card {
+  display: flex;
+  align-items: center;
+  gap: 26px;
+  padding: 22px 30px 22px 22px;
+  border: 1px solid rgba(var(--fg-rgb), 0.1);
+  border-radius: 10px;
+  background: rgba(0, 0, 0, 0.32);
+  backdrop-filter: blur(4px);
+  -webkit-backdrop-filter: blur(4px);
+  max-width: 560px;
+}
+
+.below-qr {
+  width: 120px;
+  height: auto;
+  border-radius: 8px;
+  flex-shrink: 0;
+  display: block;
+}
+
+.below-copy {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  text-align: left;
+  gap: 4px;
+}
+
+.below-meta {
+  font-size: 10px;
+  font-weight: 600;
+  letter-spacing: 4px;
+  color: rgba(var(--fg-rgb), 0.38);
+}
+
+.below-title {
+  color: rgb(var(--fg-rgb));
+  font-size: 17px;
+  font-weight: 700;
+  letter-spacing: 1.5px;
+  margin-top: 2px;
+}
+
+.below-sub {
+  color: rgba(var(--fg-rgb), 0.48);
+  font-size: 11px;
+  letter-spacing: 0.6px;
+  margin-top: 6px;
+}
+
+.below-link {
+  margin-top: 2px;
+  color: rgba(243, 112, 33, 0.95);
+  font-size: 12px;
+  letter-spacing: 0.4px;
+  text-decoration: none;
+  border-bottom: 1px dashed rgba(243, 112, 33, 0.5);
+  padding-bottom: 1px;
+  transition: color 0.2s, border-color 0.2s;
+}
+
+.below-link:hover {
+  color: rgb(243, 112, 33);
+  border-bottom-color: rgb(243, 112, 33);
+}
+
 @media (max-width: 900px) {
   .strip-row {
     overflow-x: auto;
@@ -421,6 +549,30 @@ onMounted(async () => {
   .strip.is-active {
     flex-grow: 0;
     flex-basis: 360px;
+  }
+
+  .below-section {
+    min-height: 220px;
+    padding: 56px 16px 32px;
+  }
+
+  .below-card {
+    flex-direction: column;
+    gap: 18px;
+    padding: 22px 22px 24px;
+  }
+
+  .below-copy {
+    align-items: center;
+    text-align: center;
+  }
+
+  .below-qr {
+    width: 120px;
+  }
+
+  .below-title {
+    font-size: 16px;
   }
 }
 </style>
