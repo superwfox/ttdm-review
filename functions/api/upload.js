@@ -74,6 +74,9 @@ function xorDecode(encoded) {
 // ── IP rate limiting ────────────────────────────────────────────
 async function checkIpRate(kv, ip) {
   const banKey = `ban:${ip}`
+  // In cooldown: reject early WITHOUT touching the sliding window. This means
+  // uploads attempted during the cooldown don't count (no hit recorded) and
+  // don't extend the ban — the cooldown always lasts a fixed 0.5h from trigger.
   if (await kv.get(banKey)) return false
 
   const rateKey = `rate:${ip}`
@@ -84,7 +87,7 @@ async function checkIpRate(kv, ip) {
   hits.push(now)
 
   if (hits.length > 6) {
-    await kv.put(banKey, '1', { expirationTtl: 86400 })
+    await kv.put(banKey, '1', { expirationTtl: 1800 }) // 0.5h cooldown
     return false
   }
 
