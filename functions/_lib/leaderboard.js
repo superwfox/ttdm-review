@@ -12,7 +12,7 @@
 import { TITAN_TYPES } from './timeline.js'
 
 const REAL_TITANS = ['legion', 'ronin', 'northstar', 'scorch', 'tone', 'monarch', 'ion']
-const MIN_MATCHES = 10
+const MIN_MATCHES = 3
 const TOP_N = 10
 const REFRESH_INTERVAL = 10
 
