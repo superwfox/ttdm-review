@@ -117,8 +117,12 @@ export async function onRequestPost(context) {
       return Response.json({ ok: false, error: 'Missing signature' }, { status: 403 })
     }
 
+    // ±5min tolerance: the signature + per-match dedup are the real protection;
+    // this window is just a weak replay gate, so we keep it loose enough to
+    // survive ordinary client clock drift (was ±30s, which rejected any player
+    // whose system clock was off by more than half a minute).
     const now = Math.floor(Date.now() / 1000)
-    if (Math.abs(now - ts) > 30) {
+    if (Math.abs(now - ts) > 300) {
       return Response.json({ ok: false, error: 'Request expired' }, { status: 403 })
     }
 
