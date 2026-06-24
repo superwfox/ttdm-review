@@ -1,10 +1,13 @@
-// GET /api/card/:titan(.png) — 单泰坦排行榜卡片图（PNG），供机器人 Ark37 封面引用。
+// GET /api/card/:titan(.png) — 单泰坦排行榜卡片图（PNG），供机器人 Markdown 图片内嵌引用。
 // 渲染结果按版本号缓存在 R2：仅当排行榜重算（lb_ver 变化）后首次被拉取时才重新渲染。
 
 import { getState } from '../../_lib/leaderboard.js'
 import { renderLeaderboardCard } from '../../_lib/leaderboard-card.js'
 
 const REAL_TITANS = ['legion', 'ronin', 'northstar', 'scorch', 'tone', 'monarch', 'ion']
+
+// 渲染版本：渲染逻辑/分辨率变更时 +1，使 R2 里按旧逻辑生成的缓存图整体失效、下次拉取重渲。
+const RENDER_VER = '2'
 
 function imgHeaders() {
   return { 'content-type': 'image/png', 'cache-control': 'public, max-age=3600' }
@@ -52,7 +55,8 @@ export async function onRequestGet(context) {
   const key = `lb/${titan}.png`
 
   try {
-    const ver = (await getState(db, `lb_ver:${titan}`)) || '0'
+    const lbVer = (await getState(db, `lb_ver:${titan}`)) || '0'
+    const ver = `${lbVer}.${RENDER_VER}` // 榜单数据版本 + 渲染版本，任一变化即重渲
 
     const cached = await env.CARDS.get(key)
     if (cached && cached.customMetadata && cached.customMetadata.ver === ver) {

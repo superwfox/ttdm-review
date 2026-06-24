@@ -151,7 +151,8 @@ export async function renderLeaderboardCard(env, origin, titan, avgRows, playRow
   const svg = buildSvg(titan, avgRows, playRows, banner, icon)
   const r = new Resvg(svg, {
     font: { fontBuffers: [font], defaultFontFamily: 'card', loadSystemFonts: false },
-    fitTo: { mode: 'original' }
+    // 2 倍 DPI 光栅化：布局坐标不变，输出像素翻倍，文字/矢量更锐（视网膜清晰度）
+    fitTo: { mode: 'zoom', value: 2 }
   })
   return r.render().asPng()
 }
