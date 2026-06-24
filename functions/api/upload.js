@@ -226,7 +226,7 @@ export async function onRequestPost(context) {
         try {
           const stats = computeTitanStatsFromSamples(attTimeline, false)
           await insertTitanStats(db, attMatch.id, uploader, stats)
-          context.waitUntil(refreshLeaderboard(env, uploader))
+          context.waitUntil(refreshLeaderboard(env, stats.map(r => r.titan_type)))
         } catch (e) {
           // Leaderboard maintenance must not break uploads
           console.error('Leaderboard post-write (ATT) failed:', e)
@@ -327,7 +327,7 @@ export async function onRequestPost(context) {
         const hasDamage = timelineData.length > 0 && 'delta_damage' in timelineData[0]
         const stats = computeTitanStatsFromSamples(timelineData, hasDamage)
         await insertTitanStats(db, match.id, uploader, stats)
-        context.waitUntil(refreshLeaderboard(env, uploader))
+        context.waitUntil(refreshLeaderboard(env, stats.map(r => r.titan_type)))
       } catch (e) {
         console.error('Leaderboard post-write (TDM) failed:', e)
       }

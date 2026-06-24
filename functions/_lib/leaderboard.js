@@ -5,16 +5,15 @@
 //   1. Fresh deploy → schema_recommend.sql applied → lb_state.backfilled=0
 //   2. Admin runs /api/admin/backfill-history once → parses all existing
 //      timelines into timeline_titan_stats, runs fullBackfill, sets backfilled=1
-//   3. Every upload writes its 7 per-titan rows to timeline_titan_stats and
-//      bumps uploads_count; every REFRESH_INTERVAL uploads triggers a full
-//      recompute of all 14 categories.
+//   3. Every upload writes its per-titan rows to timeline_titan_stats and then
+//      immediately recomputes only the categories for the titans that appeared
+//      in that match, so the recommend page reflects each upload right away.
 
 import { TITAN_TYPES } from './timeline.js'
 
 const REAL_TITANS = ['legion', 'ronin', 'northstar', 'scorch', 'tone', 'monarch', 'ion']
 const MIN_MATCHES = 3
 const TOP_N = 10
-const REFRESH_INTERVAL = 10
 
 // Folds a parsed timeline into per-titan { sample_count, damage, deaths }.
 //   samples — output of upload.js' parseBinaryTimeline / parseATTBinaryTimeline
@@ -113,7 +112,7 @@ const AVG_DMG_TOP_SQL = `
     AND (m.mode IS NULL OR m.mode = 'tdm')
     AND am.final_score_a IS NOT NULL
     AND am.final_score_b IS NOT NULL
-    AND ABS(am.final_score_a - am.final_score_b) < 4
+    AND ABS(am.final_score_a - am.final_score_b) <= 4
   GROUP BY tts.uploader_name COLLATE NOCASE
   HAVING SUM(tts.deaths) > 0 AND COUNT(DISTINCT tts.match_id) >= ${MIN_MATCHES}
   ORDER BY value DESC
@@ -148,30 +147,33 @@ async function rebuildCategory(db, category, rows) {
   await db.batch(ops)
 }
 
+// Recompute both categories (avg_dmg + playtime) for a single titan.
+async function recomputeTitan(db, t) {
+  const avg = await db.prepare(AVG_DMG_TOP_SQL).bind(t).all()
+  await rebuildCategory(db, `avg_dmg:${t}`, avg.results || [])
+
+  const pt = await db.prepare(PLAYTIME_TOP_SQL).bind(t).all()
+  await rebuildCategory(db, `playtime:${t}`, pt.results || [])
+}
+
 export async function fullBackfill(db) {
   for (const t of REAL_TITANS) {
-    const avg = await db.prepare(AVG_DMG_TOP_SQL).bind(t).all()
-    await rebuildCategory(db, `avg_dmg:${t}`, avg.results || [])
-
-    const pt = await db.prepare(PLAYTIME_TOP_SQL).bind(t).all()
-    await rebuildCategory(db, `playtime:${t}`, pt.results || [])
+    await recomputeTitan(db, t)
   }
 }
 
 // ── Public entrypoint ────────────────────────────────────────────
 
 // Called from upload.js via ctx.waitUntil() after every successful timeline
-// insert. Bumps uploads_count and triggers a full recompute every
-// REFRESH_INTERVAL uploads. Initial historical fill is handled separately by
-// /api/admin/backfill-history.
-export async function refreshLeaderboard(env /* , uploader */) {
+// insert. `titans` is the list of titan_types that appeared in the just-uploaded
+// match (from computeTitanStatsFromSamples' rows). We recompute only those
+// categories so the recommend page updates immediately on every upload, without
+// re-running all 14 categories each time. Initial historical fill is handled
+// separately by /api/admin/backfill-history.
+export async function refreshLeaderboard(env, titans) {
   const db = env.DB
-
-  const countStr = (await getState(db, 'uploads_count')) || '0'
-  const newCount = parseInt(countStr, 10) + 1
-  await setState(db, 'uploads_count', String(newCount))
-
-  if (newCount % REFRESH_INTERVAL === 0) {
-    await fullBackfill(db)
+  const touched = [...new Set((titans || []).filter(t => REAL_TITANS.includes(t)))]
+  for (const t of touched) {
+    await recomputeTitan(db, t)
   }
 }
