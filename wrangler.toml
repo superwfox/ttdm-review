@@ -10,3 +10,8 @@ database_id = "9bb3e316-4b90-4b12-b361-99b8e56d5071"
 [[kv_namespaces]]
 binding = "RATE_KV"
 id = "9d2c0ed628f44f898454cb6767d6fa43"
+
+# 排行榜卡片图与渲染字体存放处（需先 `wrangler r2 bucket create ttdm-cards`）
+[[r2_buckets]]
+binding = "CARDS"
+bucket_name = "ttdm-cards"

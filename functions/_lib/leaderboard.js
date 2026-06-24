@@ -202,6 +202,9 @@ async function recomputeTitan(db, t) {
 
   const pt = await db.prepare(PLAYTIME_TOP_SQL).bind(t).all()
   await rebuildCategory(db, `playtime:${t}`, pt.results || [])
+
+  // 版本号 +1：排行榜卡片图接口据此判断需否重新渲染（详见 functions/api/card/[titan].js）
+  await setState(db, `lb_ver:${t}`, String(Date.now()))
 }
 
 export async function fullBackfill(db) {

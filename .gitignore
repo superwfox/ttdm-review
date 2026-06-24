@@ -58,3 +58,8 @@ package-lock.json
 
 # Local-only admin runner (contains ADMIN_TOKEN — must match the secret on CF)
 scripts/run-backfill.js
+/scripts/run-reclaim-monarch.js
+/seed-mock.js
+
+# Local-only private API docs (do not publish — endpoints have no auth/rate limit)
+/API_PRIVATE.md
