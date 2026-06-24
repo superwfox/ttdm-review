@@ -15,33 +15,63 @@ const REAL_TITANS = ['legion', 'ronin', 'northstar', 'scorch', 'tone', 'monarch'
 const MIN_MATCHES = 3
 const TOP_N = 10
 
+// A real titan runs in the thousands of HP; a pilot caps around ~125. When a
+// titan is destroyed the player is briefly a pilot again, and the recorder's
+// GetPetTitan() fallback mislabels that frame with the engine default
+// titanCharacterName "vanguard" → monarch. So the byte at the exact moment of
+// death is the titan that did NOT die, which is why naive health==0 attribution
+// dumped every death onto a phantom "monarch". We instead work in runs of
+// consecutive same-byte samples and only trust a real-titan run as a genuine
+// titan life if its health ever reaches titan scale; phantom monarch runs never
+// leave pilot HP and are dropped entirely.
+const TITAN_HEALTH_FLOOR = 500
+
 // Folds a parsed timeline into per-titan { sample_count, damage, deaths }.
 //   samples — output of upload.js' parseBinaryTimeline / parseATTBinaryTimeline
 //             (each sample has numeric titan_type, health, optional delta_damage)
 //   hasDamage — true only for 9-byte TDM, the only format with reliable delta_damage
+//
+// deaths = genuine titan lives that ended mid-match (run closed by ejecting to
+// pilot / being destroyed / switching titan). A run still open when the timeline
+// stops is the match ending, not a death, so it is not counted.
 export function computeTitanStatsFromSamples(samples, hasDamage) {
   const stats = {}
   for (const t of REAL_TITANS) {
     stats[t] = { sample_count: 0, damage: 0, deaths: 0 }
   }
 
-  let prevHealth = null
+  let runTitan = null
+  let runSamples = 0
+  let runDamage = 0
+  let runMaxHealth = 0
+
+  // Commit the current run into its titan bucket. `ended` true means the run
+  // closed mid-timeline (a death); the final run at end-of-timeline passes false.
+  const commitRun = (ended) => {
+    if (runTitan && stats[runTitan] && runMaxHealth > TITAN_HEALTH_FLOOR) {
+      const b = stats[runTitan]
+      b.sample_count += runSamples
+      b.damage += runDamage
+      if (ended) b.deaths++
+    }
+    runSamples = 0
+    runDamage = 0
+    runMaxHealth = 0
+  }
+
+  let prevTitan = null
   for (const s of samples) {
     const titan = TITAN_TYPES[s.titan_type] || 'unknown'
-    const bucket = stats[titan]
-
-    if (bucket) {
-      bucket.sample_count++
-      if (hasDamage && (s.delta_damage || 0) > 0) {
-        bucket.damage += s.delta_damage
-      }
-      // Death edge: prev health > 0 -> current 0, attribute to titan at this sample
-      if (prevHealth !== null && prevHealth > 0 && s.health === 0) {
-        bucket.deaths++
-      }
+    if (prevTitan !== null && titan !== prevTitan) {
+      commitRun(true)
     }
-    prevHealth = s.health
+    runTitan = titan
+    runSamples++
+    if (s.health > runMaxHealth) runMaxHealth = s.health
+    if (hasDamage && (s.delta_damage || 0) > 0) runDamage += s.delta_damage
+    prevTitan = titan
   }
+  commitRun(false)
 
   const rows = []
   for (const t of REAL_TITANS) {
@@ -99,22 +129,40 @@ export async function setState(db, key, value) {
 
 // ── SQL queries ──────────────────────────────────────────────────
 
+// avg_dmg = average of each qualifying match's "命均" (the exact figure the match
+// card shows: deaths>0 ? scoreboard damage/deaths : damage — a flawless one-life
+// game scores its full damage). The timeline is used ONLY to pick that match's
+// primary titan (the real titan with the most samples), so the fragile per-titan
+// death reconstruction is gone entirely. ATT is excluded via the mode filter;
+// only close matches (final score gap <= 4) count. AFK games never reach here —
+// upload.js drops any match where the uploader did < 15000 damage.
 const AVG_DMG_TOP_SQL = `
+  WITH ranked AS (
+    SELECT match_id, uploader_name, titan_type,
+           ROW_NUMBER() OVER (
+             PARTITION BY match_id, uploader_name COLLATE NOCASE
+             ORDER BY sample_count DESC
+           ) AS rn
+    FROM timeline_titan_stats
+    WHERE titan_type <> '_none_'
+  )
   SELECT
-    tts.uploader_name AS player_name,
-    CAST(SUM(tts.damage) AS REAL) / NULLIF(SUM(tts.deaths), 0) AS value,
-    COUNT(DISTINCT tts.match_id) AS sample_size
-  FROM timeline_titan_stats tts
-  JOIN matches m  ON m.id = tts.match_id
-  JOIN att_meta am ON am.match_id = tts.match_id
-  WHERE tts.titan_type = ?
-    AND tts.has_damage_data = 1
+    r.uploader_name AS player_name,
+    AVG(CASE WHEN pl.deaths > 0 THEN CAST(pl.damage AS REAL) / pl.deaths ELSE pl.damage END) AS value,
+    COUNT(*) AS sample_size
+  FROM ranked r
+  JOIN players  pl ON pl.match_id = r.match_id
+                  AND pl.name COLLATE NOCASE = r.uploader_name COLLATE NOCASE
+  JOIN matches  m  ON m.id = r.match_id
+  JOIN att_meta am ON am.match_id = r.match_id
+  WHERE r.rn = 1
+    AND r.titan_type = ?
     AND (m.mode IS NULL OR m.mode = 'tdm')
     AND am.final_score_a IS NOT NULL
     AND am.final_score_b IS NOT NULL
     AND ABS(am.final_score_a - am.final_score_b) <= 4
-  GROUP BY tts.uploader_name COLLATE NOCASE
-  HAVING SUM(tts.deaths) > 0 AND COUNT(DISTINCT tts.match_id) >= ${MIN_MATCHES}
+  GROUP BY r.uploader_name COLLATE NOCASE
+  HAVING COUNT(*) >= ${MIN_MATCHES}
   ORDER BY value DESC
   LIMIT ${TOP_N}
 `
