@@ -8,6 +8,17 @@ const loading = ref(true)
 const boards = ref({})
 const activeTitan = ref(null)
 
+const modLinks = [
+  {
+    name: 'ATTRecorder',
+    href: 'https://thunderstore.io/c/northstar/p/Sudark/ATTRecorder/'
+  },
+  {
+    name: 'TTDMRecorder',
+    href: 'https://thunderstore.io/c/northstar/p/Sudark/TTDMRecorder/'
+  }
+]
+
 function toggleStrip(t) {
   activeTitan.value = activeTitan.value === t ? null : t
 }
@@ -139,18 +150,42 @@ onMounted(async () => {
       </div>
     </div>
     <div class="below-section">
-      <div class="below-card">
-        <img src="/qrcode.png" alt="入群二维码" class="below-qr" />
-        <div class="below-copy">
-          <div class="below-meta">JOIN&nbsp;·&nbsp;COMMUNITY</div>
-          <div class="below-title">核电池技术与研究学院</div>
-          <div class="below-sub">加群反馈问题 / 加群结识更多大佬</div>
-          <a
-            href="https://qm.qq.com/q/ywbm1cT1p6"
-            target="_blank"
-            rel="noopener noreferrer"
-            class="below-link"
-          >qm.qq.com/q/ywbm1cT1p6</a>
+      <div class="below-cards">
+        <div class="below-card community-card">
+          <img src="/qrcode.png" alt="入群二维码" class="below-qr" />
+          <div class="below-copy">
+            <div class="below-meta">JOIN&nbsp;·&nbsp;COMMUNITY</div>
+            <div class="below-title">核电池技术与研究学院</div>
+            <div class="below-sub">加群反馈问题 / 加群结识更多大佬</div>
+            <a
+              href="https://qm.qq.com/q/ywbm1cT1p6"
+              target="_blank"
+              rel="noopener noreferrer"
+              class="below-link"
+            >qm.qq.com/q/ywbm1cT1p6</a>
+          </div>
+        </div>
+
+        <div class="below-card mod-card">
+          <div class="mod-mark">MOD</div>
+          <div class="below-copy">
+            <div class="below-meta">DOWNLOAD&nbsp;·&nbsp;NORTHSTAR</div>
+            <div class="below-title">下载记录器 MOD</div>
+            <div class="below-sub">从 Thunderstore 获取最新版本</div>
+            <div class="mod-links">
+              <a
+                v-for="mod in modLinks"
+                :key="mod.name"
+                :href="mod.href"
+                target="_blank"
+                rel="noopener noreferrer"
+                class="mod-link"
+              >
+                <span>{{ mod.name }}</span>
+                <span class="mod-link-arrow">↗</span>
+              </a>
+            </div>
+          </div>
         </div>
       </div>
     </div>
@@ -462,6 +497,14 @@ onMounted(async () => {
   box-sizing: border-box;
 }
 
+.below-cards {
+  display: flex;
+  align-items: stretch;
+  justify-content: center;
+  gap: 18px;
+  width: min(100%, 980px);
+}
+
 .below-card {
   display: flex;
   align-items: center;
@@ -472,7 +515,17 @@ onMounted(async () => {
   background: rgba(0, 0, 0, 0.32);
   backdrop-filter: blur(4px);
   -webkit-backdrop-filter: blur(4px);
+  box-sizing: border-box;
+}
+
+.community-card {
+  flex: 1 1 560px;
   max-width: 560px;
+}
+
+.mod-card {
+  flex: 0 1 380px;
+  padding-left: 26px;
 }
 
 .below-qr {
@@ -529,6 +582,63 @@ onMounted(async () => {
   border-bottom-color: rgb(243, 112, 33);
 }
 
+.mod-mark {
+  width: 84px;
+  height: 84px;
+  border-radius: 8px;
+  border: 1px solid rgba(243, 112, 33, 0.45);
+  background:
+    linear-gradient(135deg, rgba(243, 112, 33, 0.28), rgba(243, 112, 33, 0.05)),
+    rgba(0, 0, 0, 0.38);
+  color: rgba(var(--fg-rgb), 0.92);
+  display: grid;
+  place-items: center;
+  font-size: 18px;
+  font-weight: 800;
+  letter-spacing: 2px;
+  flex-shrink: 0;
+  box-shadow: inset 0 0 18px rgba(243, 112, 33, 0.18);
+}
+
+.mod-links {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  margin-top: 8px;
+  width: 100%;
+}
+
+.mod-link {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px;
+  min-width: 220px;
+  padding: 9px 12px;
+  border: 1px solid rgba(var(--fg-rgb), 0.1);
+  border-radius: 7px;
+  background: rgba(var(--fg-rgb), 0.055);
+  color: rgba(var(--fg-rgb), 0.9);
+  font-size: 12px;
+  font-weight: 700;
+  letter-spacing: 0.5px;
+  text-decoration: none;
+  box-sizing: border-box;
+  transition: border-color 0.2s, background 0.2s, color 0.2s;
+}
+
+.mod-link:hover {
+  border-color: rgba(243, 112, 33, 0.7);
+  background: rgba(243, 112, 33, 0.14);
+  color: rgb(var(--fg-rgb));
+}
+
+.mod-link-arrow {
+  color: rgba(243, 112, 33, 0.95);
+  font-size: 13px;
+  flex-shrink: 0;
+}
+
 @media (max-width: 900px) {
   .strip-row {
     overflow-x: auto;
@@ -556,10 +666,23 @@ onMounted(async () => {
     padding: 56px 16px 32px;
   }
 
+  .below-cards {
+    flex-direction: column;
+    align-items: stretch;
+    gap: 14px;
+  }
+
   .below-card {
     flex-direction: column;
     gap: 18px;
     padding: 22px 22px 24px;
+  }
+
+  .community-card,
+  .mod-card {
+    flex: none;
+    max-width: none;
+    width: 100%;
   }
 
   .below-copy {
@@ -573,6 +696,15 @@ onMounted(async () => {
 
   .below-title {
     font-size: 16px;
+  }
+
+  .mod-links {
+    align-items: stretch;
+  }
+
+  .mod-link {
+    min-width: 0;
+    width: 100%;
   }
 }
 </style>
