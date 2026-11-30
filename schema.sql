@@ -42,8 +42,10 @@ CREATE TABLE IF NOT EXISTS nicknames (
 );
 
 CREATE INDEX IF NOT EXISTS idx_players_name ON players(name);
+CREATE INDEX IF NOT EXISTS idx_players_name_nocase_match ON players(name COLLATE NOCASE, match_id);
 CREATE INDEX IF NOT EXISTS idx_players_match ON players(match_id);
 CREATE INDEX IF NOT EXISTS idx_timelines_match ON timelines(match_id);
+CREATE INDEX IF NOT EXISTS idx_timelines_match_name_nocase ON timelines(match_id, uploader_name COLLATE NOCASE);
 CREATE UNIQUE INDEX IF NOT EXISTS idx_timelines_unique ON timelines(match_id, uploader_name);
 CREATE UNIQUE INDEX IF NOT EXISTS idx_nicknames_ip ON nicknames(ip);
 CREATE INDEX IF NOT EXISTS idx_nicknames_nickname ON nicknames(nickname COLLATE NOCASE);

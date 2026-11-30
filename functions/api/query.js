@@ -75,7 +75,7 @@ export async function onRequestGet(context) {
        FROM players p
        JOIN matches m ON m.id = p.match_id
        WHERE p.name COLLATE NOCASE = ? COLLATE NOCASE
-       ORDER BY m.uploaded_at DESC
+       ORDER BY m.uploaded_at DESC, p.match_id DESC
        LIMIT ? OFFSET ?`
     ).bind(actualName, PAGE_SIZE + 1, offset).all()
 
@@ -85,19 +85,33 @@ export async function onRequestGet(context) {
 
     const has_more = matchRows.results.length > PAGE_SIZE
     const pageRows = has_more ? matchRows.results.slice(0, PAGE_SIZE) : matchRows.results
+    const ids = pageRows.map(row => row.match_id)
+    const slots = ids.map(() => '?').join(',')
+    const [players, timelines, matchMetadata] = await db.batch([
+      db.prepare(`SELECT match_id, name, kills, deaths, damage, team, score FROM players
+        WHERE match_id IN (${slots}) ORDER BY id`).bind(...ids),
+      db.prepare(`SELECT match_id, sample_detail, score_rank FROM timelines
+        WHERE match_id IN (${slots}) AND uploader_name COLLATE NOCASE = ? ORDER BY id`).bind(...ids, actualName),
+      db.prepare(`SELECT match_id, map, match_duration, final_score_a, final_score_b, result, local_player_name
+        FROM att_meta WHERE match_id IN (${slots})`).bind(...ids)
+    ])
+    const playersByMatch = new Map()
+    for (const { match_id, ...player } of players.results) {
+      if (!playersByMatch.has(match_id)) playersByMatch.set(match_id, [])
+      playersByMatch.get(match_id).push(player)
+    }
+    const timelinesByMatch = new Map()
+    for (const row of timelines.results) {
+      if (!timelinesByMatch.has(row.match_id)) timelinesByMatch.set(row.match_id, row)
+    }
+    const metadataByMatch = new Map(matchMetadata.results.map(row => [row.match_id, row]))
 
     const matches = []
     for (const row of pageRows) {
       const matchId = row.match_id
       const isATT = row.mode === 'att'
 
-      const players = await db.prepare(
-        'SELECT name, kills, deaths, damage, team, score FROM players WHERE match_id = ?'
-      ).bind(matchId).all()
-
-      const timelineRow = await db.prepare(
-        'SELECT sample_detail, score_rank FROM timelines WHERE match_id = ? AND uploader_name COLLATE NOCASE = ? COLLATE NOCASE LIMIT 1'
-      ).bind(matchId, actualName).first()
+      const timelineRow = timelinesByMatch.get(matchId)
 
       let timeline = []
       if (timelineRow && timelineRow.sample_detail) {
@@ -110,13 +124,11 @@ export async function onRequestGet(context) {
         id: matchId,
         uploaded_at: row.uploaded_at,
         mode: row.mode || 'tdm',
-        players: players.results,
+        players: playersByMatch.get(matchId) || [],
         timeline
       }
 
-      const meta = await db.prepare(
-        'SELECT map, match_duration, final_score_a, final_score_b, result, local_player_name FROM att_meta WHERE match_id = ?'
-      ).bind(matchId).first()
+      const meta = metadataByMatch.get(matchId)
       if (meta) {
         matchObj.map = meta.map
         matchObj.match_duration = meta.match_duration
