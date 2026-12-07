@@ -1,5 +1,5 @@
 <script setup>
-import { ref, onMounted } from 'vue'
+import { ref, computed, onMounted } from 'vue'
 import { TITANS, RECOMMEND_TITAN_ORDER } from '../titans.js'
 
 const emit = defineEmits(['search'])
@@ -7,6 +7,7 @@ const emit = defineEmits(['search'])
 const loading = ref(true)
 const boards = ref({})
 const activeTitan = ref(null)
+const overallBoard = computed(() => (boards.value['strength:overall'] || []).slice(0, 10))
 
 const modLinks = [
   {
@@ -32,9 +33,9 @@ function formatTime(seconds) {
   return `${m}m${s}s`
 }
 
-function formatAvg(value) {
-  if (value == null) return '—'
-  return Math.round(value).toLocaleString('en-US')
+function formatStrength(value) {
+  if (value == null || !Number.isFinite(Number(value))) return '—'
+  return `${Math.round(Number(value) * 100)}%`
 }
 
 function displayName(r) {
@@ -44,8 +45,8 @@ function displayName(r) {
   return r.player_name
 }
 
-function topAvg(titan) {
-  return (boards.value[`avg_dmg:${titan}`] || []).slice(0, 5)
+function topStrength(titan) {
+  return (boards.value[`strength:${titan}`] || []).slice(0, 5)
 }
 
 function topPlaytime(titan) {
@@ -95,10 +96,10 @@ onMounted(async () => {
             <div v-if="loading" class="strip-empty">加载中…</div>
             <template v-else>
               <div class="strip-section">
-                <div class="strip-section-title">命均 TOP 5</div>
-                <div v-if="topAvg(t).length" class="bar-list">
+                <div class="strip-section-title">相对强度 TOP 5</div>
+                <div v-if="topStrength(t).length" class="bar-list">
                   <div
-                    v-for="r in topAvg(t)"
+                    v-for="r in topStrength(t)"
                     :key="`a${r.rank}`"
                     class="bar-row"
                     title="点击查看详细战绩"
@@ -107,12 +108,12 @@ onMounted(async () => {
                     <div class="bar-card">
                       <div
                         class="bar-fill"
-                        :style="{ width: pct(r.value, topAvg(t)[0].value) }"
+                        :style="{ width: pct(r.value, topStrength(t)[0].value) }"
                       ></div>
                       <div class="bar-label">
                         <span class="bar-rank">{{ r.rank }}</span>
                         <span class="bar-name">{{ displayName(r) }}</span>
-                        <span class="bar-value">{{ formatAvg(r.value) }}</span>
+                        <span class="bar-value">{{ formatStrength(r.value) }}</span>
                       </div>
                     </div>
                   </div>
@@ -150,6 +151,38 @@ onMounted(async () => {
       </div>
     </div>
     <div class="below-section">
+      <div class="below-card overall-card">
+        <div class="overall-head">
+          <div class="below-meta">OVERALL&nbsp;·&nbsp;RELATIVE STRENGTH</div>
+          <div class="below-title">全玩家综合平均强度总榜</div>
+          <div class="below-sub">近分局（分差 ≤ 4）且 ≥ 3 场 · 点击行查看详细战绩</div>
+        </div>
+        <div v-if="loading" class="strip-empty">加载中…</div>
+        <div v-else-if="overallBoard.length" class="overall-list">
+          <div
+            v-for="r in overallBoard"
+            :key="`o${r.rank}`"
+            class="bar-row"
+            title="点击查看详细战绩"
+            @click="jumpToQuery(r.player_name)"
+          >
+            <div class="bar-card">
+              <div
+                class="bar-fill"
+                :style="{ width: pct(r.value, overallBoard[0].value) }"
+              ></div>
+              <div class="bar-label overall-bar-label">
+                <span class="bar-rank">{{ r.rank }}</span>
+                <span class="bar-name">{{ displayName(r) }}</span>
+                <span class="bar-matches">{{ r.sample_size }} 场</span>
+                <span class="bar-value">{{ formatStrength(r.value) }}</span>
+              </div>
+            </div>
+          </div>
+        </div>
+        <div v-else class="strip-empty">敬请期待</div>
+      </div>
+
       <div class="below-cards">
         <div class="below-card community-card">
           <img src="/qrcode.png" alt="入群二维码" class="below-qr" />
@@ -483,7 +516,9 @@ onMounted(async () => {
 .below-section {
   flex: 1;
   min-height: 260px;
-  padding: 80px 24px 40px;
+  padding: 56px 24px 40px;
+  flex-direction: column;
+  gap: 24px;
   background: linear-gradient(
     180deg,
     rgb(var(--bg-rgb)) 0%,
@@ -495,6 +530,41 @@ onMounted(async () => {
   justify-content: center;
   text-align: center;
   box-sizing: border-box;
+}
+
+.overall-card {
+  width: min(100%, 980px);
+  flex-direction: column;
+  align-items: stretch;
+  gap: 14px;
+  padding: 22px 28px;
+}
+
+.overall-head {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  text-align: left;
+  gap: 4px;
+}
+
+.overall-list {
+  display: flex;
+  flex-direction: column;
+}
+
+.overall-list:has(.bar-row:hover) .bar-row:not(:hover) {
+  opacity: 0.4;
+}
+
+.overall-bar-label {
+  grid-template-columns: 18px 1fr auto auto;
+}
+
+.bar-matches {
+  font-size: 11px;
+  color: rgba(var(--fg-rgb), 0.55);
+  font-variant-numeric: tabular-nums;
 }
 
 .below-cards {
@@ -664,6 +734,10 @@ onMounted(async () => {
   .below-section {
     min-height: 220px;
     padding: 56px 16px 32px;
+  }
+
+  .overall-card {
+    padding: 18px 16px;
   }
 
   .below-cards {

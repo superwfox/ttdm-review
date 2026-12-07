@@ -1,4 +1,4 @@
-import { computeTitanStatsFromSamples, insertTitanStats, refreshLeaderboard } from '../_lib/leaderboard.js'
+import { computeAndSaveMatchStrengths, computeTitanStatsFromSamples, insertTitanStats, refreshLeaderboard } from '../_lib/leaderboard.js'
 import { parseBinaryTimeline, parseATTBinaryTimeline } from '../_lib/timeline.js'
 
 function parseUploaderName(filename) {
@@ -327,7 +327,10 @@ export async function onRequestPost(context) {
         const hasDamage = timelineData.length > 0 && 'delta_damage' in timelineData[0]
         const stats = computeTitanStatsFromSamples(timelineData, hasDamage)
         await insertTitanStats(db, match.id, uploader, stats)
-        context.waitUntil(refreshLeaderboard(env, stats.map(r => r.titan_type)))
+        context.waitUntil((async () => {
+          await computeAndSaveMatchStrengths(env, match.id)
+          await refreshLeaderboard(env, stats.map(r => r.titan_type))
+        })())
       } catch (e) {
         console.error('Leaderboard post-write (TDM) failed:', e)
       }

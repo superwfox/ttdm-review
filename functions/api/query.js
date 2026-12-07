@@ -88,7 +88,7 @@ export async function onRequestGet(context) {
     const ids = pageRows.map(row => row.match_id)
     const slots = ids.map(() => '?').join(',')
     const [players, timelines, matchMetadata] = await db.batch([
-      db.prepare(`SELECT match_id, name, kills, deaths, damage, team, score FROM players
+      db.prepare(`SELECT match_id, name, kills, deaths, damage, team, score, effective_deaths, damage_breakdown FROM players
         WHERE match_id IN (${slots}) ORDER BY id`).bind(...ids),
       db.prepare(`SELECT match_id, sample_detail, score_rank FROM timelines
         WHERE match_id IN (${slots}) AND uploader_name COLLATE NOCASE = ? ORDER BY id`).bind(...ids, actualName),
@@ -96,9 +96,9 @@ export async function onRequestGet(context) {
         FROM att_meta WHERE match_id IN (${slots})`).bind(...ids)
     ])
     const playersByMatch = new Map()
-    for (const { match_id, ...player } of players.results) {
+    for (const { match_id, damage_breakdown, ...player } of players.results) {
       if (!playersByMatch.has(match_id)) playersByMatch.set(match_id, [])
-      playersByMatch.get(match_id).push(player)
+      let parsedBreakdown = null; if (typeof damage_breakdown === 'string' && damage_breakdown) { try { const parsed = JSON.parse(damage_breakdown); if (Array.isArray(parsed)) parsedBreakdown = parsed } catch {} }; playersByMatch.get(match_id).push({ ...player, damage_breakdown: parsedBreakdown })
     }
     const timelinesByMatch = new Map()
     for (const row of timelines.results) {

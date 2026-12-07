@@ -1,20 +1,12 @@
-// Recommend-page leaderboards. Driven from upload.js via ctx.waitUntil().
-// Categories: avg_dmg:<titan> and playtime:<titan> for the 7 real titans.
-//
-// Lifecycle:
-//   1. Fresh deploy → schema_recommend.sql applied → lb_state.backfilled=0
-//   2. Admin runs /api/admin/backfill-history once → parses all existing
-//      timelines into timeline_titan_stats, runs fullBackfill, sets backfilled=1
-//   3. Every upload writes its per-titan rows to timeline_titan_stats and then
-//      immediately recomputes only the categories for the titans that appeared
-//      in that match, so the recommend page reflects each upload right away.
+// Recommend-page leaderboards. Driven from upload.js / eaststar/upload.js via ctx.waitUntil().
+// Categories: strength:<titan>, avg_dmg:<titan>, playtime:<titan> for the 7 real titans,
+// plus strength:overall for the all-player composite relative strength ranking.
 
 import { TITAN_TYPES } from './timeline.js'
+import { REAL_TITANS, computeMatchStrengths, loadMatchupConfig } from './strength.js'
 
-const REAL_TITANS = ['legion', 'ronin', 'northstar', 'scorch', 'tone', 'monarch', 'ion']
 const MIN_MATCHES = 3
 const TOP_N = 10
-
 // A real titan runs in the thousands of HP; a pilot caps around ~125. When a
 // titan is destroyed the player is briefly a pilot again, and the recorder's
 // GetPetTitan() fallback mislabels that frame with the engine default
@@ -25,6 +17,8 @@ const TOP_N = 10
 // titan life if its health ever reaches titan scale; phantom monarch runs never
 // leave pilot HP and are dropped entirely.
 const TITAN_HEALTH_FLOOR = 500
+const MATCH_BATCH_SIZE = 200
+const INSERT_CHUNK_SIZE = 20
 
 // Folds a parsed timeline into per-titan { sample_count, damage, deaths }.
 //   samples — output of upload.js' parseBinaryTimeline / parseATTBinaryTimeline
@@ -45,8 +39,6 @@ export function computeTitanStatsFromSamples(samples, hasDamage) {
   let runDamage = 0
   let runMaxHealth = 0
 
-  // Commit the current run into its titan bucket. `ended` true means the run
-  // closed mid-timeline (a death); the final run at end-of-timeline passes false.
   const commitRun = (ended) => {
     if (runTitan && stats[runTitan] && runMaxHealth > TITAN_HEALTH_FLOOR) {
       const b = stats[runTitan]
@@ -127,7 +119,195 @@ export async function setState(db, key, value) {
   ).bind(key, value).run()
 }
 
+// ── Per-match strength persistence ───────────────────────────────
+
+async function upsertMatchStrengthRows(db, rows) {
+  if (!rows.length) return
+  const ops = []
+  for (let i = 0; i < rows.length; i += INSERT_CHUNK_SIZE) {
+    const chunk = rows.slice(i, i + INSERT_CHUNK_SIZE)
+    const placeholders = chunk.map(() => '(?, ?, ?, ?, ?, ?)').join(', ')
+    const bindings = []
+    for (const r of chunk) {
+      bindings.push(
+        r.match_id,
+        r.player_name,
+        r.weighted_damage,
+        r.effective_deaths,
+        r.strength,
+        r.is_legacy ? 1 : 0
+      )
+    }
+    ops.push(
+      db.prepare(
+        `INSERT INTO player_match_strength
+         (match_id, player_name, weighted_damage, effective_deaths, strength, is_legacy)
+         VALUES ${placeholders}
+         ON CONFLICT(match_id, player_name) DO UPDATE SET
+           weighted_damage = excluded.weighted_damage,
+           effective_deaths = excluded.effective_deaths,
+           strength = excluded.strength,
+           is_legacy = excluded.is_legacy`
+      ).bind(...bindings)
+    )
+  }
+  await db.batch(ops)
+}
+
+export async function computeAndSaveMatchStrengths(env, matchId, matchupConfig = null) {
+  const db = env.DB
+  const match = await db.prepare('SELECT id, mode FROM matches WHERE id = ?').bind(matchId).first()
+  if (!match || (match.mode && match.mode !== 'tdm')) return []
+
+  const config = matchupConfig || await loadMatchupConfig(env)
+  const playerRes = await db.prepare(
+    `SELECT name, kills, deaths, damage, team, effective_deaths, damage_breakdown
+     FROM players WHERE match_id = ? ORDER BY id`
+  ).bind(matchId).all()
+  const players = playerRes.results || []
+  if (!players.length) return []
+
+  const computed = computeMatchStrengths(players, config)
+  const rows = computed.map(p => ({
+    match_id: matchId,
+    player_name: p.name,
+    weighted_damage: p.weightedDamage,
+    effective_deaths: p.effectiveDeaths,
+    strength: p.strength,
+    is_legacy: p.isLegacy
+  }))
+  await upsertMatchStrengthRows(db, rows)
+  return computed
+}
+
+export async function recomputeAllMatchStrengths(env, { reset = false } = {}) {
+  const db = env.DB
+  const config = await loadMatchupConfig(env)
+  let lastMatchId = 0
+  let processedMatches = 0
+  let processedPlayers = 0
+
+  while (true) {
+    const missingClause = reset
+      ? ''
+      : 'AND NOT EXISTS (SELECT 1 FROM player_match_strength pms WHERE pms.match_id = m.id)'
+    const matchRes = await db.prepare(
+      `SELECT m.id
+       FROM matches m
+       WHERE m.id > ?
+         AND (m.mode IS NULL OR m.mode = 'tdm')
+         ${missingClause}
+       ORDER BY m.id
+       LIMIT ${MATCH_BATCH_SIZE}`
+    ).bind(lastMatchId).all()
+
+    const matchIds = (matchRes.results || []).map(r => r.id)
+    if (!matchIds.length) break
+
+    lastMatchId = matchIds[matchIds.length - 1]
+    const slots = matchIds.map(() => '?').join(',')
+    const playersRes = await db.prepare(
+      `SELECT match_id, name, kills, deaths, damage, team, effective_deaths, damage_breakdown
+       FROM players
+       WHERE match_id IN (${slots})
+       ORDER BY match_id, id`
+    ).bind(...matchIds).all()
+
+    const byMatch = new Map()
+    for (const row of (playersRes.results || [])) {
+      if (!byMatch.has(row.match_id)) byMatch.set(row.match_id, [])
+      byMatch.get(row.match_id).push(row)
+    }
+
+    const strengthRows = []
+    for (const [matchId, matchPlayers] of byMatch) {
+      const computed = computeMatchStrengths(matchPlayers, config)
+      for (const p of computed) {
+        strengthRows.push({
+          match_id: matchId,
+          player_name: p.name,
+          weighted_damage: p.weightedDamage,
+          effective_deaths: p.effectiveDeaths,
+          strength: p.strength,
+          is_legacy: p.isLegacy
+        })
+      }
+      processedMatches++
+    }
+
+    await upsertMatchStrengthRows(db, strengthRows)
+    processedPlayers += strengthRows.length
+  }
+
+  return { processedMatches, processedPlayers }
+}
+
 // ── SQL queries ──────────────────────────────────────────────────
+
+const STRENGTH_TITAN_TOP_SQL = `
+  WITH ranked AS (
+    SELECT match_id, uploader_name, titan_type,
+           ROW_NUMBER() OVER (
+             PARTITION BY match_id, uploader_name COLLATE NOCASE
+             ORDER BY sample_count DESC
+           ) AS rn
+    FROM timeline_titan_stats
+    WHERE titan_type <> '_none_'
+  )
+  SELECT
+    r.uploader_name AS player_name,
+    AVG(pms.strength) AS value,
+    COUNT(*) AS sample_size
+  FROM ranked r
+  JOIN player_match_strength pms ON pms.match_id = r.match_id
+                                 AND pms.player_name COLLATE NOCASE = r.uploader_name COLLATE NOCASE
+  JOIN players  pl ON pl.match_id = r.match_id
+                  AND pl.name COLLATE NOCASE = r.uploader_name COLLATE NOCASE
+  JOIN matches  m  ON m.id = r.match_id
+  JOIN att_meta am ON am.match_id = r.match_id
+  WHERE r.rn = 1
+    AND r.titan_type = ?
+    AND (m.mode IS NULL OR m.mode = 'tdm')
+    AND am.final_score_a IS NOT NULL
+    AND am.final_score_b IS NOT NULL
+    AND ABS(am.final_score_a - am.final_score_b) <= 4
+    AND NOT (pms.weighted_damage = 0 AND pl.deaths = 0)
+  GROUP BY r.uploader_name COLLATE NOCASE
+  HAVING COUNT(*) >= ${MIN_MATCHES}
+  ORDER BY value DESC
+  LIMIT ${TOP_N}
+`
+
+const STRENGTH_OVERALL_TOP_SQL = `
+  SELECT
+    pms.player_name AS player_name,
+    AVG(pms.strength) AS value,
+    COUNT(*) AS sample_size
+  FROM player_match_strength pms
+  JOIN players  pl ON pl.match_id = pms.match_id
+                  AND pl.name COLLATE NOCASE = pms.player_name COLLATE NOCASE
+  JOIN matches  m  ON m.id = pms.match_id
+  JOIN att_meta am ON am.match_id = pms.match_id
+  WHERE (m.mode IS NULL OR m.mode = 'tdm')
+    AND am.final_score_a IS NOT NULL
+    AND am.final_score_b IS NOT NULL
+    AND ABS(am.final_score_a - am.final_score_b) <= 4
+    AND NOT (pms.weighted_damage = 0 AND pl.deaths = 0)
+    AND (
+      pl.damage >= 15000
+      OR EXISTS (
+        SELECT 1 FROM timeline_titan_stats tts
+        WHERE tts.match_id = pms.match_id
+          AND tts.uploader_name COLLATE NOCASE = pms.player_name COLLATE NOCASE
+          AND tts.titan_type <> '_none_'
+      )
+    )
+    AND pl.damage <= 250000
+  GROUP BY pms.player_name COLLATE NOCASE
+  HAVING COUNT(*) >= ${MIN_MATCHES}
+  ORDER BY value DESC
+  LIMIT ${TOP_N}
+`
 
 // avg_dmg = average of each qualifying match's "命均" (the exact figure the match
 // card shows: deaths>0 ? scoreboard damage/deaths : damage — a flawless one-life
@@ -195,36 +375,39 @@ async function rebuildCategory(db, category, rows) {
   await db.batch(ops)
 }
 
-// Recompute both categories (avg_dmg + playtime) for a single titan.
 async function recomputeTitan(db, t) {
+  const str = await db.prepare(STRENGTH_TITAN_TOP_SQL).bind(t).all()
+  await rebuildCategory(db, `strength:${t}`, str.results || [])
+
   const avg = await db.prepare(AVG_DMG_TOP_SQL).bind(t).all()
   await rebuildCategory(db, `avg_dmg:${t}`, avg.results || [])
 
   const pt = await db.prepare(PLAYTIME_TOP_SQL).bind(t).all()
   await rebuildCategory(db, `playtime:${t}`, pt.results || [])
 
-  // 版本号 +1：排行榜卡片图接口据此判断需否重新渲染（详见 functions/api/card/[titan].js）
   await setState(db, `lb_ver:${t}`, String(Date.now()))
+}
+
+export async function recomputeOverallStrength(db) {
+  const overall = await db.prepare(STRENGTH_OVERALL_TOP_SQL).all()
+  await rebuildCategory(db, 'strength:overall', overall.results || [])
+  await setState(db, 'lb_ver:overall', String(Date.now()))
 }
 
 export async function fullBackfill(db) {
   for (const t of REAL_TITANS) {
     await recomputeTitan(db, t)
   }
+  await recomputeOverallStrength(db)
 }
 
 // ── Public entrypoint ────────────────────────────────────────────
 
-// Called from upload.js via ctx.waitUntil() after every successful timeline
-// insert. `titans` is the list of titan_types that appeared in the just-uploaded
-// match (from computeTitanStatsFromSamples' rows). We recompute only those
-// categories so the recommend page updates immediately on every upload, without
-// re-running all 14 categories each time. Initial historical fill is handled
-// separately by /api/admin/backfill-history.
 export async function refreshLeaderboard(env, titans) {
   const db = env.DB
   const touched = [...new Set((titans || []).filter(t => REAL_TITANS.includes(t)))]
   for (const t of touched) {
     await recomputeTitan(db, t)
   }
+  await recomputeOverallStrength(db)
 }

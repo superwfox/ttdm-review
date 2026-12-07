@@ -1,10 +1,12 @@
 import { parseATTBinaryTimeline, parseBinaryTimeline } from '../../_lib/timeline.js'
-import { computeTitanStatsFromSamples, insertTitanStats, refreshLeaderboard } from '../../_lib/leaderboard.js'
+import { computeAndSaveMatchStrengths, computeTitanStatsFromSamples, insertTitanStats, refreshLeaderboard } from '../../_lib/leaderboard.js'
+import { validateDamageBreakdown } from '../../_lib/strength.js'
 
 const maxBytes = 2 * 1024 * 1024
-const origin = 'https://eaststar-pilot.pages.dev'
+const origin = 'https://eaststar.top'
 const result = (status, error) => Response.json({ ok: false, error }, { status })
 const integer = value => Number.isInteger(value) && value >= 0 && value <= 1000000
+const effDeathsValid = value => typeof value === 'number' && Number.isFinite(value) && value >= 1.0 && value <= 1000000
 const name = value => typeof value === 'string' && value.length >= 1 && value.length <= 63 &&
   !/[\x00-\x1f\x7f]/.test(value)
 
@@ -75,10 +77,35 @@ export async function onRequestPost(context) {
   }
   const isATT = body.mode === 'attdm'
   const players = new Map()
+  const normalizedPlayers = []
   for (const player of body.players) {
     if (!name(player?.name) || players.has(player.name.toLowerCase()) || !['imc', 'mlt'].includes(player.team) ||
         ![player.kills, player.deaths, player.damage].every(integer)) return result(400, 'Invalid players')
-    players.set(player.name.toLowerCase(), player)
+
+    let effectiveDeaths = null
+    if (player.effective_deaths !== undefined && player.effective_deaths !== null) {
+      if (!effDeathsValid(player.effective_deaths)) return result(400, 'Invalid players')
+      effectiveDeaths = Math.round(player.effective_deaths * 10000) / 10000
+    }
+
+    let damageBreakdown = null
+    if (player.damage_breakdown !== undefined && player.damage_breakdown !== null) {
+      const validated = validateDamageBreakdown(player.damage_breakdown)
+      if (!validated) return result(400, 'Invalid players')
+      damageBreakdown = JSON.stringify(validated)
+    }
+
+    const normalized = {
+      name: player.name,
+      team: player.team,
+      kills: player.kills,
+      deaths: player.deaths,
+      damage: player.damage,
+      effective_deaths: isATT ? null : effectiveDeaths,
+      damage_breakdown: isATT ? null : damageBreakdown
+    }
+    players.set(player.name.toLowerCase(), normalized)
+    normalizedPlayers.push(normalized)
   }
   const timelines = new Map()
   for (const timeline of body.timelines) {
@@ -96,12 +123,14 @@ export async function onRequestPost(context) {
     const [, match, , , inserted] = await db.batch([
       db.prepare('INSERT OR IGNORE INTO matches (players_hash, mode) VALUES (?, ?)').bind(matchKey, isATT ? 'att' : null),
       db.prepare('SELECT id FROM matches WHERE players_hash = ?').bind(matchKey),
-      db.prepare(`INSERT INTO players (match_id, name, kills, deaths, damage, team, score)
+      db.prepare(`INSERT INTO players (match_id, name, kills, deaths, damage, team, score, effective_deaths, damage_breakdown)
         SELECT m.id, entry.value->>'name', entry.value->>'kills', entry.value->>'deaths',
           CASE WHEN m.mode = 'att' THEN 0 ELSE entry.value->>'damage' END, entry.value->>'team',
-          CASE WHEN m.mode = 'att' THEN entry.value->>'damage' END
+          CASE WHEN m.mode = 'att' THEN entry.value->>'damage' END,
+          CAST(entry.value->>'effective_deaths' AS REAL),
+          entry.value->>'damage_breakdown'
         FROM matches m JOIN json_each(?) entry WHERE m.players_hash = ?
-        AND NOT EXISTS (SELECT 1 FROM players WHERE match_id = m.id)`).bind(JSON.stringify(body.players), matchKey),
+        AND NOT EXISTS (SELECT 1 FROM players WHERE match_id = m.id)`).bind(JSON.stringify(normalizedPlayers), matchKey),
       db.prepare(`INSERT OR IGNORE INTO att_meta (match_id, map, match_duration, final_score_a, final_score_b)
         SELECT id, ?, ?, ?, ? FROM matches WHERE players_hash = ?`)
         .bind(body.map, body.duration_seconds, ...body.final_score, matchKey),
@@ -113,6 +142,7 @@ export async function onRequestPost(context) {
     ])
     const matchId = match.results[0].id
     if (inserted.results.length) context.waitUntil((async () => {
+      if (!isATT) await computeAndSaveMatchStrengths(env, matchId)
       const touched = new Set()
       for (const { uploader_name } of inserted.results) {
         const { samples } = timelines.get(uploader_name)

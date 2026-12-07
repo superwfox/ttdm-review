@@ -22,6 +22,7 @@ import SummaryCard from './components/SummaryCard.vue'
 import NicknameModal from './components/NicknameModal.vue'
 import RecommendView from './components/RecommendView.vue'
 import { TITANS } from './titans.js'
+import { DEFAULT_MATCHUP_CONFIG, normalizeMatchupConfig, computeMatchStrengths } from '../functions/_lib/strength.js'
 
 ChartJS.register(LineElement, PointElement, LinearScale, CategoryScale, BarElement, BarController, LineController, Filler, Tooltip)
 ChartJS.defaults.font.family = "'ZhuoKai', sans-serif"
@@ -50,6 +51,31 @@ const currentNickname = ref('')
 const hasNicknameRecord = ref(false)
 
 const scrollerRef = ref(null)
+const matchupConfig = ref(normalizeMatchupConfig(DEFAULT_MATCHUP_CONFIG))
+
+const matchStrengthsById = computed(() => {
+  const map = new Map()
+  for (const m of matches.value) {
+    if (m && !isATT(m) && Array.isArray(m.players)) {
+      map.set(m.id, computeMatchStrengths(m.players, matchupConfig.value))
+    }
+  }
+  return map
+})
+
+function getMatchPlayers(match) {
+  return matchStrengthsById.value.get(match.id) || match.players || []
+}
+
+async function loadMatchupConfig() {
+  try {
+    const res = await fetch('/api/config/matchup')
+    if (res.ok) {
+      const cfg = await res.json()
+      matchupConfig.value = normalizeMatchupConfig(cfg)
+    }
+  } catch {}
+}
 
 // Most-used titan across all loaded matches — drives DotMatrix on the right.
 // Returns null when no real-titan samples are found (e.g. timelines all empty
@@ -72,7 +98,7 @@ const dominantTitan = computed(() => {
   return top
 })
 
-onMounted(async () => {
+onMounted(async () => { const configPromise = loadMatchupConfig();
   try {
     const res = await fetch('/api/nickname')
     const data = await res.json()
@@ -84,7 +110,7 @@ onMounted(async () => {
       else showNicknameModal.value = true
       await search()
     }
-  } catch {}
+  } catch {}; await configPromise
 })
 
 function onNicknameSaved(nick) {
@@ -179,9 +205,9 @@ function calcDamageTaken(timeline) {
 }
 
 function getPlayerStat(match, name) {
-  const p = match.players.find(p => p.name.toLowerCase() === name.toLowerCase())
+  const list = isATT(match) ? match.players : getMatchPlayers(match); const p = list.find(p => p.name.toLowerCase() === name.toLowerCase())
   if (!p) return null
-  const avg = p.deaths > 0 ? Math.round(p.damage / p.deaths) : p.damage
+  const avg = p.rawAvg ?? (p.deaths > 0 ? Math.round(p.damage / p.deaths) : p.damage)
   const damageTaken = calcDamageTaken(match.timeline)
   return { ...p, avg, damageTaken }
 }
@@ -492,6 +518,7 @@ watch(matches, () => nextTick(updateFocus), { deep: false })
               :primaryTitan="getPrimaryTitan(match.timeline)"
               :chartData="getChartData(match.timeline)"
               :chartDataPerLife="getChartData(match.timeline, true)"
+              :enrichedPlayers="getMatchPlayers(match)"
               :titans="TITANS"
             />
           </div>

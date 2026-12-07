@@ -13,7 +13,9 @@ CREATE TABLE IF NOT EXISTS players (
   deaths INTEGER NOT NULL,
   damage INTEGER NOT NULL,
   team TEXT,
-  score INTEGER
+  score INTEGER,
+  effective_deaths REAL,
+  damage_breakdown TEXT
 );
 
 CREATE TABLE IF NOT EXISTS timelines (

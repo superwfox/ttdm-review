@@ -1,20 +1,15 @@
 // POST /api/admin/backfill-history
 //
-// One-time-ish: walk all historical `timelines`, parse each, and write its
-// per-titan stats into `timeline_titan_stats`. When everything is in,
-// compute initial leaderboards and flip lb_state.backfilled = 1.
-//
-// Auth: Bearer token matching env.ADMIN_TOKEN. Set the secret with:
-//   wrangler pages secret put ADMIN_TOKEN --project-name=ttdm-review
-//
-// Idempotent and chunked: each call processes up to CHUNK_SIZE unprocessed
-// timelines (via NOT EXISTS) so that large backlogs don't blow the per-request
-// CPU budget. Call repeatedly until the response contains `"done": true`.
+// Walk unprocessed `timelines`, fold per-titan stats into `timeline_titan_stats`,
+// populate `player_match_strength`, and recompute all leaderboards.
+// Passing `?recompute=1` or `{"recompute":true}` forces a full site-wide strength
+// recalculation from KV `config:matchup` across all matches and leaderboards.
 
 import { parseBinaryTimeline, parseATTBinaryTimeline } from '../../_lib/timeline.js'
 import {
   computeTitanStatsFromSamples,
   insertTitanStats,
+  recomputeAllMatchStrengths,
   fullBackfill,
   setState
 } from '../../_lib/leaderboard.js'
@@ -25,7 +20,6 @@ export async function onRequestPost(context) {
   const { env, request } = context
   const db = env.DB
 
-  // ── Auth ──
   const auth = request.headers.get('Authorization') || ''
   const token = auth.startsWith('Bearer ') ? auth.slice(7).trim() : ''
   if (!env.ADMIN_TOKEN || token !== env.ADMIN_TOKEN) {
@@ -33,7 +27,22 @@ export async function onRequestPost(context) {
   }
 
   try {
-    // Pull a chunk of timelines that haven't been folded into timeline_titan_stats yet.
+    const url = new URL(request.url)
+    let forceRecompute = url.searchParams.get('recompute') === '1' || url.searchParams.get('recompute') === 'true'
+    if (!forceRecompute) {
+      try {
+        const body = await request.clone().json()
+        if (body && body.recompute) forceRecompute = true
+      } catch {}
+    }
+
+    if (forceRecompute) {
+      const stats = await recomputeAllMatchStrengths(env, { reset: true })
+      await fullBackfill(db)
+      await setState(db, 'strength_recomputed_at', new Date().toISOString())
+      return Response.json({ ok: true, recomputed: true, ...stats, done: true })
+    }
+
     const res = await db.prepare(
       `SELECT t.match_id, t.uploader_name, t.sample_detail, m.mode
        FROM timelines t
@@ -63,12 +72,11 @@ export async function onRequestPost(context) {
         const stats = computeTitanStatsFromSamples(samples, hasDamage)
         await insertTitanStats(db, tl.match_id, tl.uploader_name, stats)
         processed++
-      } catch (e) {
+      } catch {
         skipped++
       }
     }
 
-    // How many still unprocessed after this chunk?
     const remainRow = await db.prepare(
       `SELECT COUNT(*) AS n FROM timelines t
        WHERE NOT EXISTS (
@@ -80,14 +88,15 @@ export async function onRequestPost(context) {
     const remaining = remainRow?.n ?? 0
 
     let done = false
+    let strengthStats = null
     if (remaining === 0) {
-      // Final pass: compute every leaderboard category once, flip the flag.
+      strengthStats = await recomputeAllMatchStrengths(env, { reset: false })
       await fullBackfill(db)
       await setState(db, 'backfilled', '1')
       done = true
     }
 
-    return Response.json({ ok: true, processed, skipped, remaining, done })
+    return Response.json({ ok: true, processed, skipped, remaining, strength: strengthStats, done })
   } catch (e) {
     return Response.json({ ok: false, error: e.message }, { status: 500 })
   }

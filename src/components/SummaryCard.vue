@@ -105,6 +105,9 @@ const lineStats = computed(() => {
       arr.push({
         kind: 'tdm',
         avg: s.avg,
+        rawAvg: s.rawAvg ?? s.avg,
+        strengthPct: s.strengthPct ?? Math.round((s.strength || 0) * 100),
+        isLegacy: !!s.isLegacy,
         diff: (s.damage || 0) - (s.damageTaken || 0),
         time: m.uploaded_at
       })
@@ -166,7 +169,8 @@ const lineOptions = computed(() => ({
           }
           const r = ratingForDiff(s.diff)
           const sign = s.diff >= 0 ? '+' : ''
-          return [`命均: ${s.avg}`, `差值: ${sign}${s.diff} (${r.label})`]
+          const legacy = s.isLegacy ? ' (OLD)' : ''
+          return [`相对强度: ${s.strengthPct}%${legacy}`, `命均: ${Number(s.rawAvg || 0).toLocaleString('en-US')}`, `差值: ${sign}${s.diff} (${r.label})`]
         }
       }
     }

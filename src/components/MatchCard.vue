@@ -9,7 +9,8 @@ const props = defineProps({
   primaryTitan: { type: String, default: null },
   chartData: { type: Object, default: null },
   chartDataPerLife: { type: Object, default: null },
-  titans: { type: Object, required: true }
+  titans: { type: Object, required: true },
+  enrichedPlayers: { type: Array, default: null }
 })
 
 const expanded = ref(false)
@@ -77,13 +78,14 @@ function toggleExpand() {
 }
 
 const sortedPlayers = computed(() => {
-  if (!props.match.players) return []
-  return [...props.match.players]
-    .map(p => ({
-      ...p,
-      avg: p.deaths > 0 ? Math.round(p.damage / p.deaths) : p.damage
-    }))
-    .sort((a, b) => b.avg - a.avg)
+  const list = props.enrichedPlayers || props.match.players; if (!list) return []
+  return [...list].map(p => { const rawAvg = p.rawAvg ?? (p.deaths > 0 ? Math.round(p.damage / p.deaths) : p.damage); const strength = typeof p.strength === 'number' ? p.strength : 0; return { ...p, rawAvg, avg: rawAvg, strength, strengthPct: p.strengthPct ?? Math.round(strength * 100) } }).sort((a, b) => (b.strength - a.strength) || (b.rawAvg - a.rawAvg))
+
+
+
+
+
+
 })
 
 function formatStat(value) {
@@ -269,8 +271,8 @@ const chartKey = computed(() =>
       <template v-if="playerStat">
         <div class="stat-main">
           <div class="stat-main-left">
-            <span class="avg">{{ playerStat.avg }}</span>
-            <span class="avg-label">命均</span>
+            <span class="avg">{{ playerStat.strengthPct ?? Math.round((playerStat.strength || 0) * 100) }}%</span><span class="avg-raw">({{ formatStat(playerStat.rawAvg ?? playerStat.avg) }})</span>
+            <span class="avg-label">相对强度</span><span v-if="playerStat.isLegacy" class="old-badge" title="旧对局兼容算法">OLD</span>
           </div>
           <div class="titan-icons" v-if="match.timeline">
             <img
@@ -350,7 +352,7 @@ const chartKey = computed(() =>
         <div class="player-list">
           <div class="player-row player-head">
             <span class="player-name">PLAYER</span>
-            <span class="player-avg">AVG</span>
+            <span class="player-avg">STR(AVG)</span>
             <span class="player-kills">KILLS</span>
             <span class="player-deaths">DEATHS</span>
             <span class="player-damage">DAMAGE</span>
@@ -362,7 +364,7 @@ const chartKey = computed(() =>
             :style="{ '--band-color': bandColor(p.team) }"
           >
             <span class="player-name" :title="p.name">{{ p.name }}</span>
-            <span class="player-avg">{{ formatStat(p.avg) }}</span>
+            <span class="player-avg">{{ p.strengthPct }}%({{ formatStat(p.rawAvg) }})</span>
             <span class="player-kills">{{ formatStat(p.kills) }}</span>
             <span class="player-deaths">{{ formatStat(p.deaths) }}</span>
             <span class="player-damage">{{ formatStat(p.damage) }}</span>
@@ -487,6 +489,8 @@ const chartKey = computed(() =>
   color: rgba(var(--fg-rgb), 0.33);
 }
 
+.avg-raw { font-size: 18px; color: rgba(var(--fg-rgb), 0.65); font-variant-numeric: tabular-nums; }
+.old-badge { font-size: 10px; font-weight: 700; letter-spacing: 0.8px; padding: 2px 6px; border-radius: 4px; border: 1px solid rgba(255, 193, 7, 0.55); background: rgba(255, 193, 7, 0.14); color: #ffd54f; align-self: center; }
 .titan-icons {
   display: flex;
   gap: 6px;
@@ -664,7 +668,7 @@ const chartKey = computed(() =>
 
 .player-row {
   display: grid;
-  grid-template-columns: minmax(0, 1.8fr) repeat(4, minmax(54px, 0.8fr));
+  grid-template-columns: minmax(0, 1.5fr) minmax(105px, 1.2fr) repeat(3, minmax(46px, 0.68fr));
   gap: 12px;
   align-items: center;
   font-size: 13px;
@@ -688,7 +692,7 @@ const chartKey = computed(() =>
 
 .player-avg {
   font-weight: bold;
-  color: rgb(var(--fg-rgb));
+  color: rgb(var(--fg-rgb)); white-space: nowrap;
 }
 
 .player-avg,
@@ -753,7 +757,7 @@ const chartKey = computed(() =>
   }
 
   .player-row {
-    grid-template-columns: minmax(0, 1.4fr) repeat(4, minmax(42px, 0.7fr));
+    grid-template-columns: minmax(0, 1.2fr) minmax(88px, 1.15fr) repeat(3, minmax(36px, 0.62fr));
     gap: 8px;
     font-size: 12px;
   }
