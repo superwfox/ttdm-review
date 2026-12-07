@@ -18,7 +18,8 @@ import {
 } from '../functions/_lib/strength.js'
 import {
   fullBackfill,
-  recomputeAllMatchStrengths
+  recomputeAllMatchStrengths,
+  recomputeOverallStrength
 } from '../functions/_lib/leaderboard.js'
 
 const approx = (actual, expected, eps = 1e-9) => {
@@ -347,4 +348,103 @@ test('recomputeAllMatchStrengths and fullBackfill stay within D1 100-variable li
   const noop = await recomputeAllMatchStrengths(env, { reset: false })
   assert.equal(noop.processedMatches, 0)
   assert.equal(noop.processedPlayers, 0)
+})
+
+test('recomputeOverallStrength enforces >=15k damage, >=5 matches, and Bayesian shrinkage ranking', async () => {
+  const raw = new DatabaseSync(':memory:')
+  raw.exec(readFileSync(new URL('../schema.sql', import.meta.url), 'utf8'))
+  raw.exec(`
+    CREATE TABLE IF NOT EXISTS timeline_titan_stats (
+      match_id INTEGER NOT NULL REFERENCES matches(id) ON DELETE CASCADE,
+      uploader_name TEXT NOT NULL,
+      titan_type TEXT NOT NULL,
+      sample_count INTEGER NOT NULL DEFAULT 0,
+      damage INTEGER NOT NULL DEFAULT 0,
+      deaths INTEGER NOT NULL DEFAULT 0,
+      has_damage_data INTEGER NOT NULL DEFAULT 0,
+      PRIMARY KEY (match_id, uploader_name, titan_type)
+    );
+    CREATE TABLE IF NOT EXISTS leaderboards (
+      category TEXT NOT NULL,
+      rank INTEGER NOT NULL,
+      player_name TEXT NOT NULL,
+      value REAL NOT NULL,
+      sample_size INTEGER NOT NULL,
+      PRIMARY KEY (category, rank)
+    );
+    CREATE TABLE IF NOT EXISTS lb_state (
+      key TEXT PRIMARY KEY,
+      value TEXT
+    );
+    CREATE TABLE IF NOT EXISTS player_match_strength (
+      match_id INTEGER NOT NULL REFERENCES matches(id) ON DELETE CASCADE,
+      player_name TEXT NOT NULL,
+      weighted_damage REAL NOT NULL DEFAULT 0,
+      effective_deaths REAL NOT NULL DEFAULT 1,
+      strength REAL NOT NULL DEFAULT 0,
+      is_legacy INTEGER NOT NULL DEFAULT 1,
+      PRIMARY KEY (match_id, player_name)
+    );
+  `)
+
+  const db = {
+    prepare(sql) {
+      const makeStmt = (params = []) => ({
+        bind(...args) { return makeStmt(args) },
+        async first() { return raw.prepare(sql).get(...params) ?? null },
+        async all() { return { results: raw.prepare(sql).all(...params) } },
+        async run() {
+          const info = raw.prepare(sql).run(...params)
+          return { meta: { last_row_id: Number(info.lastInsertRowid) } }
+        }
+      })
+      return makeStmt()
+    },
+    async batch(stmts) {
+      const out = []
+      for (const s of stmts) out.push(await s.all())
+      return out
+    }
+  }
+
+  const insMatch = raw.prepare('INSERT INTO matches (players_hash, mode) VALUES (?, ?)')
+  const insMeta = raw.prepare('INSERT INTO att_meta (match_id, final_score_a, final_score_b) VALUES (?, ?, ?)')
+  const insPlayer = raw.prepare('INSERT INTO players (match_id, name, kills, deaths, damage, team) VALUES (?, ?, ?, ?, ?, ?)')
+  const insStrength = raw.prepare(
+    'INSERT INTO player_match_strength (match_id, player_name, weighted_damage, effective_deaths, strength, is_legacy) VALUES (?, ?, ?, ?, ?, 0)'
+  )
+  const insTts = raw.prepare(
+    'INSERT INTO timeline_titan_stats (match_id, uploader_name, titan_type, sample_count, damage, deaths, has_damage_data) VALUES (?, ?, ?, ?, ?, ?, ?)'
+  )
+
+  let matchId = 0
+  const seedPlayer = (name, count, damage, strength, withTimeline = false) => {
+    for (let i = 0; i < count; i++) {
+      matchId++
+      insMatch.run(`hash-${matchId}`, 'tdm')
+      insMeta.run(matchId, 30, 28)
+      insPlayer.run(matchId, name, 2, 1, damage, 'imc')
+      insStrength.run(matchId, name, damage, 1.0, strength)
+      if (withTimeline) insTts.run(matchId, name, 'ronin', 80, damage, 1, 1)
+    }
+  }
+
+  // 20-match veteran: raw avg 1.60 -> Bayes (20*1.60 + 5)/(20 + 5) = 1.48
+  seedPlayer('Veteran', 20, 50000, 1.60)
+  // 5-match hot streak: higher raw avg 1.80, but Bayes (5*1.80 + 5)/(5 + 5) = 1.40 < Veteran
+  seedPlayer('HotStreak5', 5, 50000, 1.80)
+  // 4-match small sample: excluded by HAVING COUNT(*) >= 5
+  seedPlayer('ShortSample4', 4, 60000, 3.00)
+  // 6-match <15k damage with timeline entry: excluded by pl.damage >= 15000
+  seedPlayer('LowDamageCheeser', 6, 8000, 2.50, true)
+
+  await recomputeOverallStrength(db)
+  const rows = raw.prepare("SELECT rank, player_name, value, sample_size FROM leaderboards WHERE category = 'strength:overall' ORDER BY rank").all()
+  assert.equal(rows.length, 2)
+  assert.equal(rows[0].player_name, 'Veteran')
+  assert.equal(rows[0].sample_size, 20)
+  approx(rows[0].value, 1.48)
+  assert.equal(rows[1].player_name, 'HotStreak5')
+  assert.equal(rows[1].sample_size, 5)
+  approx(rows[1].value, 1.40)
 })

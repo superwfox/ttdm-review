@@ -6,6 +6,8 @@ import { TITAN_TYPES } from './timeline.js'
 import { REAL_TITANS, computeMatchStrengths, loadMatchupConfig } from './strength.js'
 
 const MIN_MATCHES = 3
+const OVERALL_MIN_MATCHES = 5
+const OVERALL_PRIOR_MATCHES = 5.0
 const TOP_N = 10
 // A real titan runs in the thousands of HP; a pilot caps around ~125. When a
 // titan is destroyed the player is briefly a pilot again, and the recorder's
@@ -295,7 +297,7 @@ const STRENGTH_TITAN_TOP_SQL = `
 const STRENGTH_OVERALL_TOP_SQL = `
   SELECT
     pms.player_name AS player_name,
-    AVG(pms.strength) AS value,
+    (SUM(pms.strength) + ${OVERALL_PRIOR_MATCHES.toFixed(1)} * 1.0) / (COUNT(*) + ${OVERALL_PRIOR_MATCHES.toFixed(1)}) AS value,
     COUNT(*) AS sample_size
   FROM player_match_strength pms
   JOIN players  pl ON pl.match_id = pms.match_id
@@ -307,18 +309,10 @@ const STRENGTH_OVERALL_TOP_SQL = `
     AND am.final_score_b IS NOT NULL
     AND ABS(am.final_score_a - am.final_score_b) <= 4
     AND NOT (pms.weighted_damage = 0 AND pl.deaths = 0)
-    AND (
-      pl.damage >= 15000
-      OR EXISTS (
-        SELECT 1 FROM timeline_titan_stats tts
-        WHERE tts.match_id = pms.match_id
-          AND tts.uploader_name COLLATE NOCASE = pms.player_name COLLATE NOCASE
-          AND tts.titan_type <> '_none_'
-      )
-    )
+    AND pl.damage >= 15000
     AND pl.damage <= 250000
   GROUP BY pms.player_name COLLATE NOCASE
-  HAVING COUNT(*) >= ${MIN_MATCHES}
+  HAVING COUNT(*) >= ${OVERALL_MIN_MATCHES}
   ORDER BY value DESC
   LIMIT ${TOP_N}
 `

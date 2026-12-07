@@ -155,7 +155,7 @@ onMounted(async () => {
         <div class="overall-head">
           <div class="below-meta">OVERALL&nbsp;·&nbsp;RELATIVE STRENGTH</div>
           <div class="below-title">全玩家综合平均强度总榜</div>
-          <div class="below-sub">近分局（分差 ≤ 4）且 ≥ 3 场 · 点击行查看详细战绩</div>
+          <div class="below-sub">近分局（分差 ≤ 4、伤害 ≥ 15,000）且 ≥ 5 场（贝叶斯平滑）· 点击行查看详细战绩</div>
         </div>
         <div v-if="loading" class="strip-empty">加载中…</div>
         <div v-else-if="overallBoard.length" class="overall-list">
@@ -514,9 +514,11 @@ onMounted(async () => {
 /* ── Below section — gradient to black + group invite link ────── */
 
 .below-section {
-  flex: 1;
-  min-height: 260px;
-  padding: 56px 24px 40px;
+  position: relative;
+  z-index: 1;
+  flex: 1 0 auto;
+  width: 100%;
+  padding: 56px 24px 48px;
   flex-direction: column;
   gap: 24px;
   background: linear-gradient(
@@ -527,13 +529,14 @@ onMounted(async () => {
   );
   display: flex;
   align-items: center;
-  justify-content: center;
+  justify-content: flex-start;
   text-align: center;
   box-sizing: border-box;
 }
 
 .overall-card {
   width: min(100%, 980px);
+  flex: 0 0 auto;
   flex-direction: column;
   align-items: stretch;
   gap: 14px;
@@ -573,6 +576,7 @@ onMounted(async () => {
   justify-content: center;
   gap: 18px;
   width: min(100%, 980px);
+  flex-shrink: 0;
 }
 
 .below-card {
@@ -710,9 +714,16 @@ onMounted(async () => {
 }
 
 @media (max-width: 900px) {
+  .recommend-view {
+    height: auto;
+    min-height: 100vh;
+    padding-top: 128px;
+    overflow-y: visible;
+  }
+
   .strip-row {
     overflow-x: auto;
-    height: 480px;
+    height: 580px;
     padding: 0 16px;
     scrollbar-width: none;
   }
@@ -731,13 +742,14 @@ onMounted(async () => {
     flex-basis: 360px;
   }
 
-  .below-section {
-    min-height: 220px;
-    padding: 56px 16px 32px;
+  .strip-body {
+    margin-top: 14px;
+    gap: 12px;
   }
 
-  .overall-card {
-    padding: 18px 16px;
+  .below-section {
+    padding: 40px 16px 36px;
+    gap: 16px;
   }
 
   .below-cards {
@@ -750,6 +762,19 @@ onMounted(async () => {
     flex-direction: column;
     gap: 18px;
     padding: 22px 22px 24px;
+  }
+
+  .overall-card {
+    align-items: stretch;
+    padding: 18px 14px;
+    gap: 12px;
+  }
+
+  .overall-bar-label {
+    grid-template-columns: 16px 1fr auto auto;
+    gap: 6px;
+    padding: 0 10px;
+    font-size: 11px;
   }
 
   .community-card,
