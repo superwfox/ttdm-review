@@ -1,5 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
+import { DatabaseSync } from 'node:sqlite'
+import { readFileSync } from 'node:fs'
 import {
   DEFAULT_MATCHUP_CONFIG,
   TITAN_TYPES,
@@ -14,6 +16,10 @@ import {
   parseDamageBreakdown,
   validateDamageBreakdown
 } from '../functions/_lib/strength.js'
+import {
+  fullBackfill,
+  recomputeAllMatchStrengths
+} from '../functions/_lib/leaderboard.js'
 
 const approx = (actual, expected, eps = 1e-9) => {
   assert.ok(Math.abs(actual - expected) <= eps, `expected ${actual} ≈ ${expected}`)
@@ -220,4 +226,125 @@ test('validateDamageBreakdown and normalizeMatchupConfig guard invalid inputs', 
   const fallback = normalizeMatchupConfig({ version: 'bad', matchups: [['unknown', 'ion']] })
   assert.equal(fallback.version, DEFAULT_MATCHUP_CONFIG.version)
   assert.equal(fallback.matchups.length, 14)
+})
+
+test('recomputeAllMatchStrengths and fullBackfill stay within D1 100-variable limit across multi-batch datasets', async () => {
+  const raw = new DatabaseSync(':memory:')
+  raw.exec(readFileSync(new URL('../schema.sql', import.meta.url), 'utf8'))
+  raw.exec(`
+    CREATE TABLE IF NOT EXISTS timeline_titan_stats (
+      match_id INTEGER NOT NULL REFERENCES matches(id) ON DELETE CASCADE,
+      uploader_name TEXT NOT NULL,
+      titan_type TEXT NOT NULL,
+      sample_count INTEGER NOT NULL DEFAULT 0,
+      damage INTEGER NOT NULL DEFAULT 0,
+      deaths INTEGER NOT NULL DEFAULT 0,
+      has_damage_data INTEGER NOT NULL DEFAULT 0,
+      PRIMARY KEY (match_id, uploader_name, titan_type)
+    );
+    CREATE TABLE IF NOT EXISTS leaderboards (
+      category TEXT NOT NULL,
+      rank INTEGER NOT NULL,
+      player_name TEXT NOT NULL,
+      value REAL NOT NULL,
+      sample_size INTEGER NOT NULL,
+      PRIMARY KEY (category, rank)
+    );
+    CREATE TABLE IF NOT EXISTS lb_state (
+      key TEXT PRIMARY KEY,
+      value TEXT
+    );
+    CREATE TABLE IF NOT EXISTS player_match_strength (
+      match_id INTEGER NOT NULL REFERENCES matches(id) ON DELETE CASCADE,
+      player_name TEXT NOT NULL,
+      weighted_damage REAL NOT NULL DEFAULT 0,
+      effective_deaths REAL NOT NULL DEFAULT 1,
+      strength REAL NOT NULL DEFAULT 0,
+      is_legacy INTEGER NOT NULL DEFAULT 1,
+      PRIMARY KEY (match_id, player_name)
+    );
+  `)
+
+  let maxParamsSeen = 0
+  const db = {
+    prepare(sql) {
+      const makeStmt = (params = []) => ({
+        bind(...args) {
+          if (args.length > 100) {
+            throw new Error(`D1_ERROR: too many SQL variables (${args.length} > 100)`)
+          }
+          if (args.length > maxParamsSeen) maxParamsSeen = args.length
+          return makeStmt(args)
+        },
+        async first() { return raw.prepare(sql).get(...params) ?? null },
+        async all() { return { results: raw.prepare(sql).all(...params) } },
+        async run() {
+          const info = raw.prepare(sql).run(...params)
+          return { meta: { last_row_id: Number(info.lastInsertRowid) } }
+        }
+      })
+      return makeStmt()
+    },
+    async batch(stmts) {
+      const out = []
+      for (const s of stmts) out.push(await s.all())
+      return out
+    }
+  }
+
+  const insMatch = raw.prepare('INSERT INTO matches (players_hash, mode) VALUES (?, ?)')
+  const insPlayer = raw.prepare(
+    'INSERT INTO players (match_id, name, kills, deaths, damage, team, effective_deaths, damage_breakdown) VALUES (?, ?, ?, ?, ?, ?, ?, ?)'
+  )
+  const insMeta = raw.prepare('INSERT INTO att_meta (match_id, final_score_a, final_score_b) VALUES (?, ?, ?)')
+  const insTts = raw.prepare(
+    'INSERT INTO timeline_titan_stats (match_id, uploader_name, titan_type, sample_count, damage, deaths, has_damage_data) VALUES (?, ?, ?, ?, ?, ?, ?)'
+  )
+
+  const legionIdx = TITAN_TYPES.indexOf('legion')
+  const monarchIdx = TITAN_TYPES.indexOf('monarch')
+  const breakdownJson = JSON.stringify([[legionIdx, monarchIdx, 0, 50000]])
+
+  // Seed 250 populated TDM matches + 1 empty match (id=251) to span >1 MATCH_BATCH_SIZE and >130 INSERT chunks.
+  raw.exec('BEGIN')
+  for (let m = 1; m <= 250; m++) {
+    insMatch.run(`hash-${m}`, 'tdm')
+    insMeta.run(m, 30, 28)
+    for (let p = 0; p < 8; p++) {
+      const name = `Player${p}`
+      const team = p < 4 ? 'imc' : 'mlt'
+      const dmg = 30000 + p * 5000
+      const isLegacy = m % 2 === 0
+      insPlayer.run(m, name, 3, 2, dmg, team, isLegacy ? null : 2.5, isLegacy ? null : breakdownJson)
+    }
+    insTts.run(m, 'Player0', 'legion', 100, 30000, 2, 1)
+  }
+  insMatch.run('hash-empty', 'tdm')
+  raw.exec('COMMIT')
+
+  const env = {
+    DB: db,
+    RATE_KV: {
+      async get(key) {
+        return key === 'config:matchup' ? DEFAULT_MATCHUP_CONFIG : null
+      }
+    }
+  }
+
+  const stats = await recomputeAllMatchStrengths(env, { reset: true })
+  assert.equal(stats.processedMatches, 250)
+  assert.equal(stats.processedPlayers, 2000)
+  assert.ok(maxParamsSeen <= 90, `expected max bound params <= 90, got ${maxParamsSeen}`)
+
+  await fullBackfill(db)
+  const overallRows = raw.prepare("SELECT player_name, sample_size FROM leaderboards WHERE category = 'strength:overall'").all()
+  assert.equal(overallRows.length, 8)
+  const legionRows = raw.prepare("SELECT player_name, sample_size FROM leaderboards WHERE category = 'strength:legion'").all()
+  assert.equal(legionRows.length, 1)
+  assert.equal(legionRows[0].player_name, 'Player0')
+  assert.equal(legionRows[0].sample_size, 250)
+
+  const noop = await recomputeAllMatchStrengths(env, { reset: false })
+  assert.equal(noop.processedMatches, 0)
+  assert.equal(noop.processedPlayers, 0)
 })

@@ -18,7 +18,8 @@ const TOP_N = 10
 // leave pilot HP and are dropped entirely.
 const TITAN_HEALTH_FLOOR = 500
 const MATCH_BATCH_SIZE = 200
-const INSERT_CHUNK_SIZE = 20
+// D1 allows at most 100 bound parameters per SQL statement; 15 rows × 6 cols = 90 <= 100.
+const INSERT_CHUNK_SIZE = 15
 
 // Folds a parsed timeline into per-titan { sample_count, damage, deaths }.
 //   samples — output of upload.js' parseBinaryTimeline / parseATTBinaryTimeline
@@ -112,11 +113,15 @@ export async function getState(db, key) {
   return row?.value ?? null
 }
 
-export async function setState(db, key, value) {
-  await db.prepare(
+function prepareSetState(db, key, value) {
+  return db.prepare(
     `INSERT INTO lb_state (key, value) VALUES (?, ?)
      ON CONFLICT(key) DO UPDATE SET value = excluded.value`
-  ).bind(key, value).run()
+  ).bind(key, value)
+}
+
+export async function setState(db, key, value) {
+  await prepareSetState(db, key, value).run()
 }
 
 // ── Per-match strength persistence ───────────────────────────────
@@ -191,28 +196,36 @@ export async function recomputeAllMatchStrengths(env, { reset = false } = {}) {
     const missingClause = reset
       ? ''
       : 'AND NOT EXISTS (SELECT 1 FROM player_match_strength pms WHERE pms.match_id = m.id)'
-    const matchRes = await db.prepare(
-      `SELECT m.id
-       FROM matches m
-       WHERE m.id > ?
-         AND (m.mode IS NULL OR m.mode = 'tdm')
-         ${missingClause}
-       ORDER BY m.id
-       LIMIT ${MATCH_BATCH_SIZE}`
-    ).bind(lastMatchId).all()
+    const [matchRes, playersRes] = await db.batch([
+      db.prepare(
+        `SELECT m.id
+         FROM matches m
+         WHERE m.id > ?
+           AND (m.mode IS NULL OR m.mode = 'tdm')
+           ${missingClause}
+         ORDER BY m.id
+         LIMIT ${MATCH_BATCH_SIZE}`
+      ).bind(lastMatchId),
+      db.prepare(
+        `SELECT p.match_id, p.name, p.kills, p.deaths, p.damage, p.team, p.effective_deaths, p.damage_breakdown
+         FROM players p
+         JOIN (
+           SELECT m.id
+           FROM matches m
+           WHERE m.id > ?
+             AND (m.mode IS NULL OR m.mode = 'tdm')
+             ${missingClause}
+           ORDER BY m.id
+           LIMIT ${MATCH_BATCH_SIZE}
+         ) sub ON sub.id = p.match_id
+         ORDER BY p.match_id, p.id`
+      ).bind(lastMatchId)
+    ])
 
     const matchIds = (matchRes.results || []).map(r => r.id)
     if (!matchIds.length) break
 
     lastMatchId = matchIds[matchIds.length - 1]
-    const slots = matchIds.map(() => '?').join(',')
-    const playersRes = await db.prepare(
-      `SELECT match_id, name, kills, deaths, damage, team, effective_deaths, damage_breakdown
-       FROM players
-       WHERE match_id IN (${slots})
-       ORDER BY match_id, id`
-    ).bind(...matchIds).all()
-
     const byMatch = new Map()
     for (const row of (playersRes.results || [])) {
       if (!byMatch.has(row.match_id)) byMatch.set(row.match_id, [])
@@ -237,6 +250,7 @@ export async function recomputeAllMatchStrengths(env, { reset = false } = {}) {
 
     await upsertMatchStrengthRows(db, strengthRows)
     processedPlayers += strengthRows.length
+    if (matchIds.length < MATCH_BATCH_SIZE) break
   }
 
   return { processedMatches, processedPlayers }
@@ -362,7 +376,7 @@ const PLAYTIME_TOP_SQL = `
 
 // ── Backfill writer ──────────────────────────────────────────────
 
-async function rebuildCategory(db, category, rows) {
+function buildRebuildCategoryOps(db, category, rows) {
   const ops = [db.prepare('DELETE FROM leaderboards WHERE category = ?').bind(category)]
   rows.forEach((r, i) => {
     ops.push(
@@ -372,26 +386,29 @@ async function rebuildCategory(db, category, rows) {
       ).bind(category, i + 1, r.player_name, r.value, r.sample_size)
     )
   })
-  await db.batch(ops)
+  return ops
 }
 
 async function recomputeTitan(db, t) {
-  const str = await db.prepare(STRENGTH_TITAN_TOP_SQL).bind(t).all()
-  await rebuildCategory(db, `strength:${t}`, str.results || [])
-
-  const avg = await db.prepare(AVG_DMG_TOP_SQL).bind(t).all()
-  await rebuildCategory(db, `avg_dmg:${t}`, avg.results || [])
-
-  const pt = await db.prepare(PLAYTIME_TOP_SQL).bind(t).all()
-  await rebuildCategory(db, `playtime:${t}`, pt.results || [])
-
-  await setState(db, `lb_ver:${t}`, String(Date.now()))
+  const [str, avg, pt] = await db.batch([
+    db.prepare(STRENGTH_TITAN_TOP_SQL).bind(t),
+    db.prepare(AVG_DMG_TOP_SQL).bind(t),
+    db.prepare(PLAYTIME_TOP_SQL).bind(t)
+  ])
+  await db.batch([
+    ...buildRebuildCategoryOps(db, `strength:${t}`, str.results || []),
+    ...buildRebuildCategoryOps(db, `avg_dmg:${t}`, avg.results || []),
+    ...buildRebuildCategoryOps(db, `playtime:${t}`, pt.results || []),
+    prepareSetState(db, `lb_ver:${t}`, String(Date.now()))
+  ])
 }
 
 export async function recomputeOverallStrength(db) {
   const overall = await db.prepare(STRENGTH_OVERALL_TOP_SQL).all()
-  await rebuildCategory(db, 'strength:overall', overall.results || [])
-  await setState(db, 'lb_ver:overall', String(Date.now()))
+  await db.batch([
+    ...buildRebuildCategoryOps(db, 'strength:overall', overall.results || []),
+    prepareSetState(db, 'lb_ver:overall', String(Date.now()))
+  ])
 }
 
 export async function fullBackfill(db) {
