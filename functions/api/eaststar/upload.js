@@ -51,19 +51,34 @@ export async function onRequestPost(context) {
     return result(403, 'Invalid EastStar credentials')
   }
 
-  let authorized
-  try {
-    authorized = await fetch(new URL('/server/ttdm_authorize', env.EASTSTAR_AUTH_ORIGIN || origin), {
-      method: 'POST', redirect: 'error', signal: AbortSignal.timeout(5000),
-      headers: { Authorization: authorization, 'X-EastStar-Server': id }
+  const requestId = crypto.randomUUID()
+  const service = env.EASTSTAR_AUTH
+  const unavailable = (stage, status = null) => {
+    console.error('EastStar authorization failed', {
+      requestId, transport: service ? 'binding' : 'http', stage, status
     })
-  } catch {
-    return result(503, 'EastStar authorization is unavailable')
+    return Response.json({ ok: false, error: 'EastStar authorization is unavailable', request_id: requestId }, { status: 503 })
   }
-  if (authorized.status === 429) return result(429, 'Server upload limit reached')
-  if (authorized.status === 403) return result(403, 'Invalid EastStar credentials')
-  if (!authorized.ok || !(await authorized.json().catch(() => null))?.success) {
-    return result(503, 'EastStar authorization is unavailable')
+
+  const controller = new AbortController()
+  const timer = setTimeout(() => controller.abort(), 5000)
+  try {
+    const url = new URL('/server/ttdm_authorize', service ? origin : env.EASTSTAR_AUTH_ORIGIN || origin)
+    const authRequest = new Request(url, {
+      method: 'POST', redirect: 'error', signal: controller.signal,
+      headers: { Authorization: authorization, 'X-EastStar-Server': id, 'X-TTDM-Request-Id': requestId }
+    })
+    // Never retry over HTTP after a bound call: it may already have consumed quota.
+    const authorized = await (service ? service.fetch(authRequest) : fetch(authRequest))
+    if (authorized.status === 429) return result(429, 'Server upload limit reached')
+    if (authorized.status === 403) return result(403, 'Invalid EastStar credentials')
+    if (!authorized.ok) return unavailable('upstream_status', authorized.status)
+    const reply = await authorized.json().catch(() => null)
+    if (reply?.success !== true) return unavailable('invalid_reply', authorized.status)
+  } catch {
+    return unavailable(controller.signal.aborted ? 'timeout' : 'request_failed')
+  } finally {
+    clearTimeout(timer)
   }
 
   let body

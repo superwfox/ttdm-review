@@ -15,3 +15,22 @@ id = "9d2c0ed628f44f898454cb6767d6fa43"
 [[r2_buckets]]
 binding = "CARDS"
 bucket_name = "ttdm-cards"
+
+# Keep the live Worker out of local and preview bindings.
+# Pages requires all non-inheritable bindings in this environment.
+[[env.production.services]]
+binding = "EASTSTAR_AUTH"
+service = "eaststar-pilot"
+
+[[env.production.d1_databases]]
+binding = "DB"
+database_name = "ttdm-review"
+database_id = "9bb3e316-4b90-4b12-b361-99b8e56d5071"
+
+[[env.production.kv_namespaces]]
+binding = "RATE_KV"
+id = "9d2c0ed628f44f898454cb6767d6fa43"
+
+[[env.production.r2_buckets]]
+binding = "CARDS"
+bucket_name = "ttdm-cards"
