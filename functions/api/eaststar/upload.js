@@ -65,7 +65,7 @@ export async function onRequestPost(context) {
   try {
     const url = new URL('/server/ttdm_authorize', service ? origin : env.EASTSTAR_AUTH_ORIGIN || origin)
     const authRequest = new Request(url, {
-      method: 'POST', redirect: 'error', signal: controller.signal,
+      method: 'POST', redirect: 'manual', signal: controller.signal,
       headers: { Authorization: authorization, 'X-EastStar-Server': id, 'X-TTDM-Request-Id': requestId }
     })
     // Never retry over HTTP after a bound call: it may already have consumed quota.
