@@ -1,3 +1,4 @@
+import { applyPerspective } from '../_lib/ttdm.js'
 const TITAN_TYPES = ['pilot','legion','ronin','northstar','scorch','tone','monarch','ion','unknown']
 const PAGE_SIZE = 8
 
@@ -71,7 +72,7 @@ export async function onRequestGet(context) {
     }
 
     const matchRows = await db.prepare(
-      `SELECT DISTINCT p.match_id, m.uploaded_at, m.mode
+      `SELECT DISTINCT p.match_id, m.uploaded_at, m.mode, m.players_hash GLOB 'eaststar:*' AS is_server
        FROM players p
        JOIN matches m ON m.id = p.match_id
        WHERE p.name COLLATE NOCASE = ? COLLATE NOCASE
@@ -136,6 +137,7 @@ export async function onRequestGet(context) {
         matchObj.result = meta.result
         matchObj.local_player_name = meta.local_player_name
       }
+      if (!isATT) applyPerspective(matchObj, actualName, !!row.is_server)
       if (isATT && timelineRow && timelineRow.score_rank != null) {
         matchObj.score_rank = timelineRow.score_rank
       }

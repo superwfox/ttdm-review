@@ -1,3 +1,4 @@
+import { identity, cleanupClient } from '../../_lib/ttdm.js'
 import { parseATTBinaryTimeline, parseBinaryTimeline } from '../../_lib/timeline.js'
 import { computeAndSaveMatchStrengths, computeTitanStatsFromSamples, insertTitanStats, refreshLeaderboard } from '../../_lib/leaderboard.js'
 import { validateDamageBreakdown } from '../../_lib/strength.js'
@@ -45,6 +46,7 @@ function timelineOf(timeline, isATT) {
 
 export async function onRequestPost(context) {
   const { request, env } = context
+  const received = Math.floor(Date.now() / 1000)
   const id = request.headers.get('X-EastStar-Server')
   const authorization = request.headers.get('Authorization')
   if (!/^[a-f0-9]{32}$/.test(id ?? '') || !/^Bearer [a-f0-9]{64}$/.test(authorization ?? '')) {
@@ -135,8 +137,10 @@ export async function onRequestPost(context) {
   const db = env.DB
   const matchKey = `eaststar:${id}:${body.source_match_id}`
   try {
-    const [, match, , , inserted] = await db.batch([
-      db.prepare('INSERT OR IGNORE INTO matches (players_hash, mode) VALUES (?, ?)').bind(matchKey, isATT ? 'att' : null),
+    const keys = isATT ? [null, null, null] : identity(normalizedPlayers, body, received - body.duration_seconds)
+    const [, match, , , inserted, removed] = await db.batch([
+      db.prepare('INSERT OR IGNORE INTO matches (players_hash, mode, ttdm_start, ttdm_roster, ttdm_stats) VALUES (?, ?, ?, ?, ?)')
+        .bind(matchKey, isATT ? 'att' : null, ...keys),
       db.prepare('SELECT id FROM matches WHERE players_hash = ?').bind(matchKey),
       db.prepare(`INSERT INTO players (match_id, name, kills, deaths, damage, team, score, effective_deaths, damage_breakdown)
         SELECT m.id, entry.value->>'name', entry.value->>'kills', entry.value->>'deaths',
@@ -153,12 +157,13 @@ export async function onRequestPost(context) {
         SELECT m.id, entry.key, entry.value FROM matches m JOIN json_each(?) entry WHERE m.players_hash = ?
         AND EXISTS (SELECT 1 FROM players WHERE match_id = m.id AND name = entry.key)
         RETURNING uploader_name`).bind(JSON.stringify(Object.fromEntries(
-        [...timelines].map(([player, info]) => [player, info.base64]))), matchKey)
+        [...timelines].map(([player, info]) => [player, info.base64]))), matchKey),
+      ...(!isATT && keys[1] ? cleanupClient(db, matchKey) : [])
     ])
     const matchId = match.results[0].id
-    if (inserted.results.length) context.waitUntil((async () => {
+    if (inserted.results.length || removed?.results.length) context.waitUntil((async () => {
       if (!isATT) await computeAndSaveMatchStrengths(env, matchId)
-      const touched = new Set()
+      const touched = new Set(removed?.results.map(row => row.titan_type) || [])
       for (const { uploader_name } of inserted.results) {
         const { samples } = timelines.get(uploader_name)
         const stats = computeTitanStatsFromSamples(samples, !isATT && 'delta_damage' in samples[0])

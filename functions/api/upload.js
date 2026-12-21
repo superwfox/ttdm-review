@@ -1,3 +1,4 @@
+import { clientStart, identity, saveClient } from '../_lib/ttdm.js'
 import { computeAndSaveMatchStrengths, computeTitanStatsFromSamples, insertTitanStats, refreshLeaderboard } from '../_lib/leaderboard.js'
 import { parseBinaryTimeline, parseATTBinaryTimeline } from '../_lib/timeline.js'
 
@@ -270,59 +271,15 @@ export async function onRequestPost(context) {
       return Response.json({ ok: true, match_id: -1, uploader, dropped: true })
     }
 
-    const hash = await hashPlayers(players_csv)
 
     let metaParsedTdm = null
     try { metaParsedTdm = meta_json ? JSON.parse(meta_json) : null } catch {}
 
-    let match = await db.prepare('SELECT id FROM matches WHERE players_hash = ?').bind(hash).first()
-
-    if (!match) {
-      const insertMatch = await db.prepare('INSERT INTO matches (players_hash) VALUES (?)').bind(hash).run()
-      const matchId = insertMatch.meta.last_row_id
-
-      const playerStmt = db.prepare(
-        'INSERT INTO players (match_id, name, kills, deaths, damage, team) VALUES (?, ?, ?, ?, ?, ?)'
-      )
-      const playerBatch = playersData.map(p =>
-        playerStmt.bind(
-          matchId,
-          p.name,
-          parseInt(p.kills) || 0,
-          parseInt(p.deaths) || 0,
-          parseInt(p.damage) || 0,
-          p.team || null
-        )
-      )
-      await db.batch(playerBatch)
-
-      if (metaParsedTdm) {
-        const fs = Array.isArray(metaParsedTdm.final_score) ? metaParsedTdm.final_score : [null, null]
-        await db.prepare(
-          'INSERT INTO att_meta (match_id, map, match_duration, final_score_a, final_score_b, result, local_player_name) VALUES (?, ?, ?, ?, ?, ?, ?)'
-        ).bind(
-          matchId,
-          metaParsedTdm.map || null,
-          parseInt(metaParsedTdm.match_duration) || null,
-          fs[0] != null ? parseInt(fs[0]) : null,
-          fs[1] != null ? parseInt(fs[1]) : null,
-          metaParsedTdm.result || null,
-          metaParsedTdm.local_player_name || null
-        ).run()
-      }
-
-      match = { id: matchId }
-    }
-
-    const existing = await db.prepare(
-      'SELECT 1 FROM timelines WHERE match_id = ? AND uploader_name = ? LIMIT 1'
-    ).bind(match.id, uploader).first()
-
-    if (!existing) {
-      await db.prepare(
-        'INSERT INTO timelines (match_id, uploader_name, sample_detail) VALUES (?, ?, ?)'
-      ).bind(match.id, uploader, timeline_bin).run()
-
+    const start = clientStart(players_filename) ?? clientStart(timeline_filename)
+    const keys = identity(playersData, metaParsedTdm, start, uploader)
+    const hash = await hashPlayers(keys[1] ? players_csv.trim() + '\n' + keys[1] : players_csv)
+    const match = await saveClient(db, hash, playersData, metaParsedTdm, uploader, timeline_bin, keys)
+    if (match.inserted) {
       try {
         const hasDamage = timelineData.length > 0 && 'delta_damage' in timelineData[0]
         const stats = computeTitanStatsFromSamples(timelineData, hasDamage)

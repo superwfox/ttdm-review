@@ -2,8 +2,12 @@ CREATE TABLE IF NOT EXISTS matches (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   players_hash TEXT NOT NULL UNIQUE,
   uploaded_at TEXT NOT NULL DEFAULT (datetime('now')),
-  mode TEXT
+  mode TEXT,
+  ttdm_start INTEGER,
+  ttdm_roster TEXT,
+  ttdm_stats TEXT
 );
+CREATE INDEX IF NOT EXISTS idx_ttdm_roster ON matches(ttdm_roster, ttdm_start) WHERE ttdm_roster IS NOT NULL;
 
 CREATE TABLE IF NOT EXISTS players (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
