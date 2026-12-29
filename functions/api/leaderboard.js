@@ -1,8 +1,11 @@
+import { publicGet } from '../_lib/publicCache.js'
 // GET /api/leaderboard — returns the current TOP 10 rows for every category.
 // Categories are stable strings: 'avg_dmg:<titan>' and 'playtime:<titan>'.
 // Nicknames are merged in JS from the existing `nicknames` table.
 
-export async function onRequestGet(context) {
+export const onRequestGet = publicGet(readBoards, () => 60, [])
+
+async function readBoards(context) {
   const { env } = context
   const db = env.DB
 
@@ -17,12 +20,12 @@ export async function onRequestGet(context) {
     // Ordered by id ASC so later (more recent) rows overwrite earlier ones.
     const nickRes = await db.prepare(
       `SELECT player_name, nickname
-       FROM nicknames
-       WHERE nickname IS NOT NULL
+       FROM nicknames INDEXED BY nick_player
+       WHERE player_name COLLATE NOCASE IN (SELECT player_name FROM leaderboards) AND nickname IS NOT NULL
        ORDER BY id ASC`
     ).all()
 
-    const nickMap = {}
+    const nickMap = Object.create(null)
     for (const n of (nickRes.results || [])) {
       if (n.player_name && n.nickname) {
         nickMap[n.player_name.toLowerCase()] = n.nickname

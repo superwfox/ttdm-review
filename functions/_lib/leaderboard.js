@@ -5,10 +5,6 @@
 import { TITAN_TYPES } from './timeline.js'
 import { REAL_TITANS, computeMatchStrengths, loadMatchupConfig } from './strength.js'
 
-const MIN_MATCHES = 3
-const OVERALL_MIN_MATCHES = 5
-const OVERALL_PRIOR_MATCHES = 5.0
-const TOP_N = 10
 // A real titan runs in the thousands of HP; a pilot caps around ~125. When a
 // titan is destroyed the player is briefly a pilot again, and the recorder's
 // GetPetTitan() fallback mislabels that frame with the engine default
@@ -195,9 +191,10 @@ export async function recomputeAllMatchStrengths(env, { reset = false } = {}) {
   let processedPlayers = 0
 
   while (true) {
-    const missingClause = reset
+    const missingClause = `AND NOT (EXISTS (SELECT 1 FROM match_buffer b WHERE b.match_id=m.id)
+      AND NOT EXISTS (SELECT 1 FROM timelines tl WHERE tl.match_id=m.id)) ` + (reset
       ? ''
-      : 'AND NOT EXISTS (SELECT 1 FROM player_match_strength pms WHERE pms.match_id = m.id)'
+      : 'AND NOT EXISTS (SELECT 1 FROM player_match_strength pms WHERE pms.match_id = m.id)')
     const [matchRes, playersRes] = await db.batch([
       db.prepare(
         `SELECT m.id
@@ -258,167 +255,37 @@ export async function recomputeAllMatchStrengths(env, { reset = false } = {}) {
   return { processedMatches, processedPlayers }
 }
 
-// ── SQL queries ──────────────────────────────────────────────────
-
-const STRENGTH_TITAN_TOP_SQL = `
-  WITH ranked AS (
-    SELECT match_id, uploader_name, titan_type,
-           ROW_NUMBER() OVER (
-             PARTITION BY match_id, uploader_name COLLATE NOCASE
-             ORDER BY sample_count DESC
-           ) AS rn
-    FROM timeline_titan_stats
-    WHERE titan_type <> '_none_'
-  )
-  SELECT
-    r.uploader_name AS player_name,
-    AVG(pms.strength) AS value,
-    COUNT(*) AS sample_size
-  FROM ranked r
-  JOIN player_match_strength pms ON pms.match_id = r.match_id
-                                 AND pms.player_name COLLATE NOCASE = r.uploader_name COLLATE NOCASE
-  JOIN players  pl ON pl.match_id = r.match_id
-                  AND pl.name COLLATE NOCASE = r.uploader_name COLLATE NOCASE
-  JOIN matches  m  ON m.id = r.match_id
-  JOIN att_meta am ON am.match_id = r.match_id
-  WHERE r.rn = 1
-    AND r.titan_type = ?
-    AND (m.mode IS NULL OR m.mode = 'tdm')
-    AND am.final_score_a IS NOT NULL
-    AND am.final_score_b IS NOT NULL
-    AND ABS(am.final_score_a - am.final_score_b) <= 4
-    AND NOT (pms.weighted_damage = 0 AND pl.deaths = 0)
-  GROUP BY r.uploader_name COLLATE NOCASE
-  HAVING COUNT(*) >= ${MIN_MATCHES}
-  ORDER BY value DESC
-  LIMIT ${TOP_N}
-`
-
-const STRENGTH_OVERALL_TOP_SQL = `
-  SELECT
-    pms.player_name AS player_name,
-    (SUM(pms.strength) + ${OVERALL_PRIOR_MATCHES.toFixed(1)} * 1.0) / (COUNT(*) + ${OVERALL_PRIOR_MATCHES.toFixed(1)}) AS value,
-    COUNT(*) AS sample_size
-  FROM player_match_strength pms
-  JOIN players  pl ON pl.match_id = pms.match_id
-                  AND pl.name COLLATE NOCASE = pms.player_name COLLATE NOCASE
-  JOIN matches  m  ON m.id = pms.match_id
-  JOIN att_meta am ON am.match_id = pms.match_id
-  WHERE (m.mode IS NULL OR m.mode = 'tdm')
-    AND am.final_score_a IS NOT NULL
-    AND am.final_score_b IS NOT NULL
-    AND ABS(am.final_score_a - am.final_score_b) <= 4
-    AND NOT (pms.weighted_damage = 0 AND pl.deaths = 0)
-    AND pl.damage >= 15000
-    AND pl.damage <= 250000
-  GROUP BY pms.player_name COLLATE NOCASE
-  HAVING COUNT(*) >= ${OVERALL_MIN_MATCHES}
-  ORDER BY value DESC
-  LIMIT ${TOP_N}
-`
-
-// avg_dmg = average of each qualifying match's "命均" (the exact figure the match
-// card shows: deaths>0 ? scoreboard damage/deaths : damage — a flawless one-life
-// game scores its full damage). The timeline is used ONLY to pick that match's
-// primary titan (the real titan with the most samples), so the fragile per-titan
-// death reconstruction is gone entirely. ATT is excluded via the mode filter;
-// only close matches (final score gap <= 4) count. AFK games never reach here —
-// upload.js drops any match where the uploader did < 15000 damage.
-const AVG_DMG_TOP_SQL = `
-  WITH ranked AS (
-    SELECT match_id, uploader_name, titan_type,
-           ROW_NUMBER() OVER (
-             PARTITION BY match_id, uploader_name COLLATE NOCASE
-             ORDER BY sample_count DESC
-           ) AS rn
-    FROM timeline_titan_stats
-    WHERE titan_type <> '_none_'
-  )
-  SELECT
-    r.uploader_name AS player_name,
-    AVG(CASE WHEN pl.deaths > 0 THEN CAST(pl.damage AS REAL) / pl.deaths ELSE pl.damage END) AS value,
-    COUNT(*) AS sample_size
-  FROM ranked r
-  JOIN players  pl ON pl.match_id = r.match_id
-                  AND pl.name COLLATE NOCASE = r.uploader_name COLLATE NOCASE
-  JOIN matches  m  ON m.id = r.match_id
-  JOIN att_meta am ON am.match_id = r.match_id
-  WHERE r.rn = 1
-    AND r.titan_type = ?
-    AND (m.mode IS NULL OR m.mode = 'tdm')
-    AND am.final_score_a IS NOT NULL
-    AND am.final_score_b IS NOT NULL
-    AND ABS(am.final_score_a - am.final_score_b) <= 4
-  GROUP BY r.uploader_name COLLATE NOCASE
-  HAVING COUNT(*) >= ${MIN_MATCHES}
-  ORDER BY value DESC
-  LIMIT ${TOP_N}
-`
-
-const PLAYTIME_TOP_SQL = `
-  SELECT
-    tts.uploader_name AS player_name,
-    SUM(tts.sample_count) * 0.5 AS value,
-    COUNT(DISTINCT tts.match_id) AS sample_size
-  FROM timeline_titan_stats tts
-  WHERE tts.titan_type = ?
-  GROUP BY tts.uploader_name COLLATE NOCASE
-  HAVING COUNT(DISTINCT tts.match_id) >= ${MIN_MATCHES}
-  ORDER BY value DESC
-  LIMIT ${TOP_N}
-`
-
-// ── Backfill writer ──────────────────────────────────────────────
-
-function buildRebuildCategoryOps(db, category, rows) {
-  const ops = [db.prepare('DELETE FROM leaderboards WHERE category = ?').bind(category)]
-  rows.forEach((r, i) => {
+// Read the indexed top ten and publish changes in the same D1 transaction.
+export async function publishBoards(db) {
+  const { results } = await db.prepare('SELECT category FROM dirty_board').all()
+  const ops = []
+  for (const { category } of results) {
+    const top = `SELECT player_name,games,
+      CASE WHEN category='strength:overall' THEN (total+5.0)/(games+5)
+        WHEN category LIKE 'playtime:%' THEN total ELSE total/games END AS value
+      FROM ranking_total WHERE category=? AND games >= CASE WHEN category='strength:overall' THEN 5 ELSE 3 END
+      ORDER BY value DESC,player_name LIMIT 10`
     ops.push(
-      db.prepare(
-        `INSERT INTO leaderboards (category, rank, player_name, value, sample_size)
-         VALUES (?, ?, ?, ?, ?)`
-      ).bind(category, i + 1, r.player_name, r.value, r.sample_size)
+      db.prepare(`INSERT INTO leaderboards(category,rank,player_name,value,sample_size)
+        SELECT ?,row_number() OVER (ORDER BY value DESC,player_name COLLATE NOCASE),player_name,value,games
+        FROM (${top}) WHERE true
+        ON CONFLICT(category,rank) DO UPDATE SET player_name=excluded.player_name,value=excluded.value,
+        sample_size=excluded.sample_size WHERE player_name<>excluded.player_name
+        OR value<>excluded.value OR sample_size<>excluded.sample_size`).bind(category,category),
+      db.prepare(`DELETE FROM leaderboards WHERE category=? AND rank>(SELECT count(*) FROM (${top}))`)
+        .bind(category,category),
+      db.prepare('DELETE FROM dirty_board WHERE category=?').bind(category)
     )
-  })
-  return ops
-}
-
-async function recomputeTitan(db, t) {
-  const [str, avg, pt] = await db.batch([
-    db.prepare(STRENGTH_TITAN_TOP_SQL).bind(t),
-    db.prepare(AVG_DMG_TOP_SQL).bind(t),
-    db.prepare(PLAYTIME_TOP_SQL).bind(t)
-  ])
-  await db.batch([
-    ...buildRebuildCategoryOps(db, `strength:${t}`, str.results || []),
-    ...buildRebuildCategoryOps(db, `avg_dmg:${t}`, avg.results || []),
-    ...buildRebuildCategoryOps(db, `playtime:${t}`, pt.results || []),
-    prepareSetState(db, `lb_ver:${t}`, String(Date.now()))
-  ])
-}
-
-export async function recomputeOverallStrength(db) {
-  const overall = await db.prepare(STRENGTH_OVERALL_TOP_SQL).all()
-  await db.batch([
-    ...buildRebuildCategoryOps(db, 'strength:overall', overall.results || []),
-    prepareSetState(db, 'lb_ver:overall', String(Date.now()))
-  ])
+  }
+  if (ops.length) await db.batch(ops)
 }
 
 export async function fullBackfill(db) {
-  for (const t of REAL_TITANS) {
-    await recomputeTitan(db, t)
-  }
-  await recomputeOverallStrength(db)
-}
-
-// ── Public entrypoint ────────────────────────────────────────────
-
-export async function refreshLeaderboard(env, titans) {
-  const db = env.DB
-  const touched = [...new Set((titans || []).filter(t => REAL_TITANS.includes(t)))]
-  for (const t of touched) {
-    await recomputeTitan(db, t)
-  }
-  await recomputeOverallStrength(db)
+  await db.batch([
+    db.prepare('INSERT OR IGNORE INTO dirty_board SELECT DISTINCT category FROM leaderboards'),
+    db.prepare('DELETE FROM contribution'),
+    db.prepare('DELETE FROM ranking_total'),
+    db.prepare('INSERT INTO contribution SELECT * FROM match_amounts WHERE true ON CONFLICT DO NOTHING')
+  ])
+  await publishBoards(db)
 }

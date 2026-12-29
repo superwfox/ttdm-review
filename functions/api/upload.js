@@ -1,5 +1,5 @@
 import { clientStart, identity, saveClient } from '../_lib/ttdm.js'
-import { computeAndSaveMatchStrengths, computeTitanStatsFromSamples, insertTitanStats, refreshLeaderboard } from '../_lib/leaderboard.js'
+import { scheduleSettlement } from '../_lib/settlement.js'
 import { parseBinaryTimeline, parseATTBinaryTimeline } from '../_lib/timeline.js'
 
 function parseUploaderName(filename) {
@@ -159,7 +159,7 @@ export async function onRequestPost(context) {
       }
       // ATT matches run up to ~15min @ 0.5s sampling → 1800 samples max
       const attLastIndex = attTimeline[attTimeline.length - 1]?.sample_num || 0
-      if (attLastIndex < 1440 || attLastIndex > 1800) {
+      if (attTimeline.some((s,i) => s.sample_num !== i+1) || attLastIndex < 1440 || attLastIndex > 1800) {
         return Response.json({ ok: true, match_id: -1, uploader, dropped: true, mode: 'att' })
       }
 
@@ -171,68 +171,11 @@ export async function onRequestPost(context) {
       let metaParsed = null
       try { metaParsed = meta_json ? JSON.parse(meta_json) : null } catch {}
 
-      const attHash = await hashPlayers(players_csv)
-      let attMatch = await db.prepare('SELECT id FROM matches WHERE players_hash = ?').bind(attHash).first()
-
-      if (!attMatch) {
-        const insertAttMatch = await db.prepare(
-          "INSERT INTO matches (players_hash, mode) VALUES (?, 'att')"
-        ).bind(attHash).run()
-        const attMatchId = insertAttMatch.meta.last_row_id
-
-        const attPlayerStmt = db.prepare(
-          'INSERT INTO players (match_id, name, kills, deaths, damage, team, score) VALUES (?, ?, ?, ?, ?, ?, ?)'
-        )
-        const attPlayerBatch = attPlayers.map(p =>
-          attPlayerStmt.bind(
-            attMatchId,
-            p.name,
-            parseInt(p.kills) || 0,
-            parseInt(p.deaths) || 0,
-            0,
-            p.team || null,
-            parseInt(p.score) || 0
-          )
-        )
-        await db.batch(attPlayerBatch)
-
-        if (metaParsed) {
-          const fs = Array.isArray(metaParsed.final_score) ? metaParsed.final_score : [null, null]
-          await db.prepare(
-            'INSERT INTO att_meta (match_id, map, match_duration, final_score_a, final_score_b, result, local_player_name) VALUES (?, ?, ?, ?, ?, ?, ?)'
-          ).bind(
-            attMatchId,
-            metaParsed.map || null,
-            parseInt(metaParsed.match_duration) || null,
-            fs[0] != null ? parseInt(fs[0]) : null,
-            fs[1] != null ? parseInt(fs[1]) : null,
-            metaParsed.result || null,
-            metaParsed.local_player_name || null
-          ).run()
-        }
-
-        attMatch = { id: attMatchId }
-      }
-
-      const attExisting = await db.prepare(
-        'SELECT 1 FROM timelines WHERE match_id = ? AND uploader_name = ? LIMIT 1'
-      ).bind(attMatch.id, uploader).first()
-
-      if (!attExisting) {
-        const scoreRank = metaParsed && metaParsed.score_rank != null ? parseInt(metaParsed.score_rank) : null
-        await db.prepare(
-          'INSERT INTO timelines (match_id, uploader_name, sample_detail, score_rank) VALUES (?, ?, ?, ?)'
-        ).bind(attMatch.id, uploader, timeline_bin, scoreRank).run()
-
-        try {
-          const stats = computeTitanStatsFromSamples(attTimeline, false)
-          await insertTitanStats(db, attMatch.id, uploader, stats)
-          context.waitUntil(refreshLeaderboard(env, stats.map(r => r.titan_type)))
-        } catch (e) {
-          // Leaderboard maintenance must not break uploads
-          console.error('Leaderboard post-write (ATT) failed:', e)
-        }
-      }
+      const keys = identity(attPlayers.map(p => ({...p, damage:p.score})), metaParsed,
+        clientStart(players_filename) ?? clientStart(timeline_filename), uploader)
+      const attHash = await hashPlayers('att:'+JSON.stringify(keys[1] && keys[2] ? keys.slice(1) : players_csv))
+      const attMatch = await saveClient(db,attHash,attPlayers,metaParsed,uploader,timeline_bin,keys,'att',attTimeline.length)
+      scheduleSettlement(context)
 
       const attExistingNick = await db.prepare(
         'SELECT id FROM nicknames WHERE ip = ? LIMIT 1'
@@ -267,7 +210,7 @@ export async function onRequestPost(context) {
 
     const lastSample = timelineData[timelineData.length - 1]
     const lastIndex = lastSample?.sample_num || 0
-    if (lastIndex < 900 || lastIndex > 1200) {
+    if (timelineData.some((s,i) => s.sample_num !== i+1) || lastIndex < 900 || lastIndex > 1200) {
       return Response.json({ ok: true, match_id: -1, uploader, dropped: true })
     }
 
@@ -277,21 +220,9 @@ export async function onRequestPost(context) {
 
     const start = clientStart(players_filename) ?? clientStart(timeline_filename)
     const keys = identity(playersData, metaParsedTdm, start, uploader)
-    const hash = await hashPlayers(keys[1] ? players_csv.trim() + '\n' + keys[1] : players_csv)
-    const match = await saveClient(db, hash, playersData, metaParsedTdm, uploader, timeline_bin, keys)
-    if (match.inserted) {
-      try {
-        const hasDamage = timelineData.length > 0 && 'delta_damage' in timelineData[0]
-        const stats = computeTitanStatsFromSamples(timelineData, hasDamage)
-        await insertTitanStats(db, match.id, uploader, stats)
-        context.waitUntil((async () => {
-          await computeAndSaveMatchStrengths(env, match.id)
-          await refreshLeaderboard(env, stats.map(r => r.titan_type))
-        })())
-      } catch (e) {
-        console.error('Leaderboard post-write (TDM) failed:', e)
-      }
-    }
+    const hash = await hashPlayers(keys[1] && keys[2] ? JSON.stringify(keys.slice(1)) : players_csv)
+    const match = await saveClient(db,hash,playersData,metaParsedTdm,uploader,timeline_bin,keys,null,timelineData.length)
+    scheduleSettlement(context)
 
     // Record IP -> playerName mapping for nickname system
     const existingNick = await db.prepare(

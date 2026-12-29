@@ -5,7 +5,7 @@ const scorePair = scores => Array.isArray(scores) && scores.length === 2 &&
   scores.every(n => Number.isSafeInteger(n) && n >= 0)
 
 export function clientStart(filename) {
-  const m = /_(\d{4}-\d\d-\d\d)_(\d\d)-(\d\d)(?:-(\d\d))?_(?:players|timeline)\.(?:txt|bin|dat|csv)$/i.exec(filename)
+  const m = /_(\d{4}-\d\d-\d\d)_(\d\d)-(\d\d)(?:-(\d\d))?(?:_att)?_(?:players|timeline)\.(?:txt|bin|dat|csv)$/i.exec(filename)
   if (!m) return null
   const iso = m[1] + 'T' + m[2] + ':' + m[3] + ':' + (m[4] || '00') + 'Z'
   const ms = Date.parse(iso)
@@ -50,47 +50,56 @@ export function applyPerspective(match, actualName, server) {
 
 // Match only opposite sources. A NULL roster never matches. Reuse the original
 // server timestamp and totals on retries, never the retry's arrival time.
-const sameMatch = `c.ttdm_roster = s.ttdm_roster
+const sameMatch = `coalesce(c.mode,'tdm')=coalesce(s.mode,'tdm') AND c.ttdm_roster = s.ttdm_roster
   AND (c.ttdm_start BETWEEN s.ttdm_start - 60 AND s.ttdm_start + 60 OR c.ttdm_stats = s.ttdm_stats)`
 const duplicate = `SELECT c.id FROM matches c JOIN matches s ON ${sameMatch}
-  WHERE s.players_hash = ? AND s.players_hash GLOB 'eaststar:*' AND s.mode IS NULL
-    AND c.players_hash NOT GLOB 'eaststar:*' AND c.mode IS NULL`
+  WHERE s.players_hash = ? AND s.players_hash GLOB 'eaststar:*'
+    AND c.players_hash NOT GLOB 'eaststar:*'`
 
 export function cleanupClient(db, key) {
   // Appended to the server insert batch. Keep identity columns until all children are gone.
   return [
-    db.prepare(`SELECT DISTINCT titan_type FROM timeline_titan_stats WHERE match_id IN (${duplicate})`).bind(key),
-    ...['player_match_strength', 'timeline_titan_stats', 'timelines', 'players', 'att_meta'].map(table =>
+    ...['match_buffer', 'contribution', 'ranking_job', 'player_match_strength', 'timeline_titan_stats', 'timelines', 'players', 'att_meta'].map(table =>
       db.prepare(`DELETE FROM ${table} WHERE match_id IN (${duplicate})`).bind(key)),
     db.prepare(`DELETE FROM matches WHERE id IN (${duplicate})`).bind(key)
   ]
 }
 
-export async function saveClient(db, hash, players, meta, uploader, timeline, keys) {
-  const server = `SELECT s.id FROM matches s JOIN (SELECT ? AS ttdm_start, ? AS ttdm_roster, ? AS ttdm_stats) c
-    ON ${sameMatch} WHERE s.players_hash GLOB 'eaststar:*' AND s.mode IS NULL
+export async function saveClient(db, hash, players, meta, uploader, timeline, keys, mode = null, samples = 0) {
+  const server = `SELECT s.id FROM matches s JOIN (SELECT ? AS ttdm_start, ? AS ttdm_roster, ? AS ttdm_stats, ? AS mode) c
+    ON ${sameMatch} WHERE s.players_hash GLOB 'eaststar:*'
     ORDER BY abs(s.ttdm_start - c.ttdm_start), s.id LIMIT 1`
-  const data = players.map(p => [p.name, parseInt(p.kills) || 0, parseInt(p.deaths) || 0, parseInt(p.damage) || 0, p.team || null])
+  const args = [...keys, mode]
+  const data = players.map(p => [p.name, parseInt(p.kills)||0, parseInt(p.deaths)||0,
+    mode ? 0 : parseInt(p.damage)||0, p.team || null, mode ? parseInt(p.score)||0 : null])
   const scores = scorePair(meta?.final_score) ? meta.final_score : [null, null]
-  // D1 serializes batches. The server check and every client write must be atomic.
+  const rank = parseInt(meta?.score_rank) || null
+  // Keep a single identity and scoreboard across staging and promotion.
   const [preferred, , local, , , written] = await db.batch([
-    db.prepare(server).bind(...keys),
-    db.prepare(`INSERT OR IGNORE INTO matches (players_hash, ttdm_start, ttdm_roster, ttdm_stats)
-      SELECT ?, ?, ?, ? WHERE NOT EXISTS (${server})`).bind(hash, ...keys, ...keys),
-    db.prepare('SELECT id FROM matches WHERE players_hash = ?').bind(hash),
-    db.prepare(`INSERT INTO players (match_id,name,kills,deaths,damage,team)
-      SELECT m.id, j.value->>0, j.value->>1, j.value->>2, j.value->>3, j.value->>4
-      FROM matches m JOIN json_each(?) j WHERE m.players_hash = ?
-      AND NOT EXISTS (SELECT 1 FROM players WHERE match_id=m.id)
-      AND NOT EXISTS (${server})`).bind(JSON.stringify(data), hash, ...keys),
-    db.prepare(`INSERT OR IGNORE INTO att_meta (match_id,map,match_duration,final_score_a,final_score_b,result,local_player_name)
-      SELECT id,?,?,?,?,?,? FROM matches WHERE players_hash = ? AND ? AND NOT EXISTS (${server})`)
-      .bind(meta?.map || null, parseInt(meta?.match_duration) || null, ...scores, meta?.result || null,
-        meta?.local_player_name || uploader, hash, meta ? 1 : 0, ...keys),
-    db.prepare(`INSERT OR IGNORE INTO timelines (match_id,uploader_name,sample_detail)
-      SELECT id,?,? FROM matches WHERE players_hash = ? AND NOT EXISTS (${server})
-      AND NOT EXISTS (SELECT 1 FROM timelines WHERE match_id=matches.id AND uploader_name=? COLLATE NOCASE)
-      RETURNING match_id`).bind(uploader, timeline, hash, ...keys, uploader)
+    db.prepare(server).bind(...args),
+    db.prepare(`INSERT OR IGNORE INTO matches(players_hash,ttdm_start,ttdm_roster,ttdm_stats,mode)
+      SELECT ?,?,?,?,? WHERE NOT EXISTS (${server})`).bind(hash,...args,...args),
+    db.prepare('SELECT id FROM matches WHERE players_hash=?').bind(hash),
+    db.prepare(`INSERT INTO players(match_id,name,kills,deaths,damage,team,score)
+      SELECT m.id,j.value->>0,j.value->>1,j.value->>2,j.value->>3,j.value->>4,j.value->>5
+      FROM matches m JOIN json_each(?) j WHERE m.players_hash=?
+      AND NOT EXISTS(SELECT 1 FROM players WHERE match_id=m.id) AND NOT EXISTS (${server})`)
+      .bind(JSON.stringify(data),hash,...args),
+    db.prepare(`INSERT OR IGNORE INTO att_meta(match_id,map,match_duration,final_score_a,final_score_b,result,local_player_name)
+      SELECT id,?,?,?,?,?,? FROM matches WHERE players_hash=? AND ? AND NOT EXISTS (${server})`)
+      .bind(meta?.map||null,parseInt(meta?.match_duration)||null,...scores,meta?.result||null,
+        meta?.local_player_name||uploader,hash,meta?1:0,...args),
+    db.prepare(`INSERT INTO match_buffer(match_id,uploader_name,sample_detail,score_rank,samples,due)
+      SELECT id,?,?,?,?,unixepoch(uploaded_at)+600 FROM matches WHERE players_hash=?
+        AND NOT EXISTS (${server})
+        AND NOT EXISTS(SELECT 1 FROM timelines WHERE match_id=matches.id
+          AND uploader_name=? COLLATE NOCASE AND
+          (length(sample_detail)/4*3 - (length(sample_detail)-length(rtrim(sample_detail,'=')))) /
+          CASE WHEN matches.mode='att' THEN 14 WHEN (length(sample_detail)/4*3 -
+          (length(sample_detail)-length(rtrim(sample_detail,'='))))%9=0 THEN 9 ELSE 7 END >= ?)
+      ON CONFLICT(match_id,uploader_name) DO UPDATE SET sample_detail=excluded.sample_detail,
+        score_rank=excluded.score_rank,samples=excluded.samples WHERE excluded.samples>match_buffer.samples
+      RETURNING match_id`).bind(uploader,timeline,rank,samples,hash,...args,uploader,samples)
   ])
   return { id: (preferred.results[0] || local.results[0]).id, inserted: !!written.results.length }
 }

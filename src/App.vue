@@ -1,4 +1,5 @@
 <script setup>
+import { historyPage, clearHistory } from './historyCache.js'
 import { ref, computed, onMounted, onUnmounted, nextTick, watch } from 'vue'
 import {
   Chart as ChartJS,
@@ -114,6 +115,7 @@ onMounted(async () => { const configPromise = loadMatchupConfig();
 })
 
 function onNicknameSaved(nick) {
+  clearHistory()
   currentNickname.value = nick
   showNicknameModal.value = false
 }
@@ -122,10 +124,18 @@ function openNicknameModal() {
   showNicknameModal.value = true
 }
 
+let activeName = ''
+let cursor = null
+let sequence = 0
 async function search() {
   const name = searchName.value.trim()
   if (!name) return
 
+  const fresh = !!activeName && searchName.value.trim().toUpperCase() === activeName.toUpperCase() && !loading.value
+  const token = ++sequence
+  activeName = name
+  cursor = null
+  loadingMore.value = false
   loading.value = true
   error.value = ''
   matches.value = []
@@ -133,8 +143,9 @@ async function search() {
   hasMore.value = false
 
   try {
-    const res = await fetch(`/api/query?name=${encodeURIComponent(name)}&offset=0`)
-    const data = await res.json()
+    const data = await historyPage(name,null,fresh)
+    if (token !== sequence) return
+    cursor = data.next_cursor
     if (!data.ok) {
       error.value = data.error || 'Query failed'
       return
@@ -147,8 +158,9 @@ async function search() {
       searchName.value = name.toUpperCase()
     }
   } catch (e) {
-    error.value = e.message
+    if (token === sequence) error.value = e.message
   } finally {
+    if (token !== sequence) return
     loading.value = false
     nextTick(updateFocus)
   }
@@ -162,23 +174,27 @@ function onRecommendSearch(playerName) {
 }
 
 async function loadMore() {
-  const name = searchName.value.trim()
-  if (!name || loadingMore.value) return
+  const token = sequence
+  const name = activeName
+  if (!cursor || !name || loadingMore.value) return
 
   loadingMore.value = true
 
   try {
-    const res = await fetch(`/api/query?name=${encodeURIComponent(name)}&offset=${matches.value.length}`)
-    const data = await res.json()
+    const data = await historyPage(name,cursor)
+    if (token !== sequence) return
+    cursor = data.next_cursor
     if (!data.ok) {
       error.value = data.error || 'Load more failed'
       return
     }
-    matches.value.push(...data.matches)
+    const ids = new Set(matches.value.map(m => m.id))
+    matches.value.push(...data.matches.filter(m => !ids.has(m.id)))
     hasMore.value = data.has_more
   } catch (e) {
-    error.value = e.message
+    if (token === sequence) error.value = e.message
   } finally {
+    if (token !== sequence) return
     loadingMore.value = false
     nextTick(updateFocus)
   }

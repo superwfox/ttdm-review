@@ -50,6 +50,8 @@ seed.sql
 #client
 client
 *.sql
+!schema_recommend.sql
+!schema_d1.sql
 font
 reference
 

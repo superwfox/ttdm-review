@@ -1,3 +1,5 @@
+import { scheduleSettlement } from '../functions/_lib/settlement.js'
+import { onRequestGet as boards } from '../functions/api/leaderboard.js'
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { DatabaseSync } from 'node:sqlite'
@@ -8,7 +10,7 @@ import { onRequestGet } from '../functions/api/query.js'
 
 function database() {
   const sql = new DatabaseSync(':memory:')
-  for (const file of ['schema.sql', 'schema_recommend.sql']) sql.exec(readFileSync(file, 'utf8'))
+  for (const file of ['schema.sql', 'schema_recommend.sql', 'schema_d1.sql']) sql.exec(readFileSync(file, 'utf8'))
   return {
     sql,
     prepare(text) {
@@ -88,9 +90,11 @@ test('client first: server removes client children and query follows the viewed 
   const local = await client(db, Math.floor(Date.now()/1000)-450, { kills: 4 })
   db.sql.exec(`INSERT INTO timeline_titan_stats VALUES(1,'Bravo','ion',90,1,0,1);
     INSERT INTO player_match_strength(match_id,player_name) VALUES(1,'Bravo')`)
+  assert.equal(db.sql.prepare('SELECT count(*) n FROM match_buffer').get().n, 1)
+  assert.equal(db.sql.prepare('SELECT count(*) n FROM timelines').get().n, 0)
   const result = await server(db)
   assert.ok(result.match_id > local.id)
-  for (const table of ['matches','players','timelines','att_meta','timeline_titan_stats','player_match_strength']) {
+  for (const table of ['matches','players','match_buffer','timelines','att_meta','timeline_titan_stats','player_match_strength']) {
     const col = table === 'matches' ? 'id' : 'match_id'
     assert.equal(db.sql.prepare('SELECT COUNT(*) n FROM '+table+' WHERE '+col+'=?').get(local.id).n, 0)
   }
@@ -133,4 +137,76 @@ test('delayed server still supersedes identical totals, with rollback on cleanup
   db.sql.exec('DROP TRIGGER fail')
   assert.ok((await server(db)).match_id > 0)
   assert.equal(db.sql.prepare('SELECT COUNT(*) n FROM matches').get().n, 1)
+})
+
+test('buffer visible immediately, cursor remains stable and promotion is idempotent', async () => {
+  const db = database()
+  const env = { DB:db }
+  const raw = Buffer.alloc(900*9)
+  for (let i=0;i<900;i++) {
+    raw.writeUInt16LE(i+1,i*9)
+    raw.writeUInt16LE(5000,i*9+2)
+    raw[i*9+4]=1
+  }
+  const add = i => saveClient(db,'local'+i,players,meta,'Bravo',raw.toString('base64'),
+    identity(players,meta,1000*i,'Bravo'),null,900)
+  for (let i=1;i<=9;i++) await add(i)
+  const read = async (cursor='') => (await onRequestGet({env,
+    request:new Request('https://example.test/api/query?name=bravo&cursor='+encodeURIComponent(cursor))})).json()
+  const first = await read()
+  assert.equal(first.matches.length,8)
+  assert.equal(first.matches[0].timeline.length,900)
+  await add(10)
+  assert.deepEqual((await read(first.next_cursor)).matches.map(m=>m.id),[1])
+  const drain = async () => {
+    let pending
+    scheduleSettlement({env,waitUntil:p=>{ pending=p }})
+    await pending
+  }
+  await drain()
+  assert.equal(db.sql.prepare('SELECT count(*) n FROM contribution').get().n,0)
+  db.sql.exec('UPDATE match_buffer SET due=0')
+  for(let i=0;i<4;i++) await drain()
+  assert.equal(db.sql.prepare('SELECT count(*) n FROM match_buffer').get().n,0)
+  assert.equal(db.sql.prepare('SELECT count(*) n FROM ranking_job').get().n,0)
+  const games = () => db.sql.prepare("SELECT games FROM ranking_total WHERE category='playtime:legion'").get().games
+  assert.equal(games(),10)
+  await server(db)
+  assert.equal(games(),1)
+})
+
+test('leaderboard caches only public results and resolves the latest matching nickname', async () => {
+  const db=database()
+  db.sql.exec("INSERT INTO leaderboards VALUES('test',1,'Bravo',10,3); INSERT INTO nicknames(player_name,nickname,ip) VALUES('bravo','early','1'),('BRAVO','latest','2'),('Alpha','other','3')")
+  const res=await boards({env:{DB:db},request:new Request('https://example.test/api/leaderboard')})
+  assert.match(res.headers.get('cache-control'),/s-maxage=60/)
+  assert.equal((await res.json()).boards.test[0].nickname,'latest')
+})
+
+test('public edge cache hits avoid D1 and refresh bypasses a cached result',async t=>{
+  const saved = globalThis.caches
+  t.after(()=>{ if (saved) globalThis.caches=saved; else delete globalThis.caches })
+  const entries = new Map()
+  globalThis.caches={default:{
+    match:async key=>entries.get(key)?.clone(),
+    put:async (key,response)=>entries.set(key,response)
+  }}
+  const db=database()
+  const read=async (suffix,DB)=>boards({env:{DB},request:new Request('https://example.test/api/leaderboard'+suffix),waitUntil:()=>{}})
+  await read('',db)
+  db.sql.exec("INSERT INTO leaderboards VALUES('new',1,'Bravo',1,3)")
+  assert.deepEqual((await (await read('',null)).json()).boards,{})
+  assert.equal((await (await read('?refresh=1',db)).json()).boards.new.length,1)
+})
+
+test('history cache merges requests and does not reuse a result after expiration',async t=>{
+  const {historyPage,clearHistory}=await import('../src/historyCache.js')
+  const saved=globalThis.fetch
+  t.after(()=>{globalThis.fetch=saved;clearHistory()})
+  let n=0
+  globalThis.fetch=async ()=>Response.json({ok:true,n:++n},{headers:{'x-expires':String(Date.now()+(n===1?15000:-1))}})
+  await Promise.all([historyPage('A'),historyPage('A')])
+  assert.equal((await historyPage('A')).n,1)
+  assert.equal((await historyPage('A',null,true)).n,2)
+  assert.equal((await historyPage('A')).n,3)
 })

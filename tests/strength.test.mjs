@@ -18,8 +18,7 @@ import {
 } from '../functions/_lib/strength.js'
 import {
   fullBackfill,
-  recomputeAllMatchStrengths,
-  recomputeOverallStrength
+  recomputeAllMatchStrengths
 } from '../functions/_lib/leaderboard.js'
 
 const approx = (actual, expected, eps = 1e-9) => {
@@ -232,39 +231,8 @@ test('validateDamageBreakdown and normalizeMatchupConfig guard invalid inputs', 
 test('recomputeAllMatchStrengths and fullBackfill stay within D1 100-variable limit across multi-batch datasets', async () => {
   const raw = new DatabaseSync(':memory:')
   raw.exec(readFileSync(new URL('../schema.sql', import.meta.url), 'utf8'))
-  raw.exec(`
-    CREATE TABLE IF NOT EXISTS timeline_titan_stats (
-      match_id INTEGER NOT NULL REFERENCES matches(id) ON DELETE CASCADE,
-      uploader_name TEXT NOT NULL,
-      titan_type TEXT NOT NULL,
-      sample_count INTEGER NOT NULL DEFAULT 0,
-      damage INTEGER NOT NULL DEFAULT 0,
-      deaths INTEGER NOT NULL DEFAULT 0,
-      has_damage_data INTEGER NOT NULL DEFAULT 0,
-      PRIMARY KEY (match_id, uploader_name, titan_type)
-    );
-    CREATE TABLE IF NOT EXISTS leaderboards (
-      category TEXT NOT NULL,
-      rank INTEGER NOT NULL,
-      player_name TEXT NOT NULL,
-      value REAL NOT NULL,
-      sample_size INTEGER NOT NULL,
-      PRIMARY KEY (category, rank)
-    );
-    CREATE TABLE IF NOT EXISTS lb_state (
-      key TEXT PRIMARY KEY,
-      value TEXT
-    );
-    CREATE TABLE IF NOT EXISTS player_match_strength (
-      match_id INTEGER NOT NULL REFERENCES matches(id) ON DELETE CASCADE,
-      player_name TEXT NOT NULL,
-      weighted_damage REAL NOT NULL DEFAULT 0,
-      effective_deaths REAL NOT NULL DEFAULT 1,
-      strength REAL NOT NULL DEFAULT 0,
-      is_legacy INTEGER NOT NULL DEFAULT 1,
-      PRIMARY KEY (match_id, player_name)
-    );
-  `)
+  raw.exec(readFileSync(new URL('../schema_recommend.sql', import.meta.url), 'utf8'))
+  raw.exec(readFileSync(new URL('../schema_d1.sql', import.meta.url), 'utf8'))
 
   let maxParamsSeen = 0
   const db = {
@@ -350,42 +318,11 @@ test('recomputeAllMatchStrengths and fullBackfill stay within D1 100-variable li
   assert.equal(noop.processedPlayers, 0)
 })
 
-test('recomputeOverallStrength enforces >=15k damage, >=5 matches, and Bayesian shrinkage ranking', async () => {
+test('fullBackfill enforces >=15k damage, >=5 matches, and Bayesian shrinkage ranking', async () => {
   const raw = new DatabaseSync(':memory:')
   raw.exec(readFileSync(new URL('../schema.sql', import.meta.url), 'utf8'))
-  raw.exec(`
-    CREATE TABLE IF NOT EXISTS timeline_titan_stats (
-      match_id INTEGER NOT NULL REFERENCES matches(id) ON DELETE CASCADE,
-      uploader_name TEXT NOT NULL,
-      titan_type TEXT NOT NULL,
-      sample_count INTEGER NOT NULL DEFAULT 0,
-      damage INTEGER NOT NULL DEFAULT 0,
-      deaths INTEGER NOT NULL DEFAULT 0,
-      has_damage_data INTEGER NOT NULL DEFAULT 0,
-      PRIMARY KEY (match_id, uploader_name, titan_type)
-    );
-    CREATE TABLE IF NOT EXISTS leaderboards (
-      category TEXT NOT NULL,
-      rank INTEGER NOT NULL,
-      player_name TEXT NOT NULL,
-      value REAL NOT NULL,
-      sample_size INTEGER NOT NULL,
-      PRIMARY KEY (category, rank)
-    );
-    CREATE TABLE IF NOT EXISTS lb_state (
-      key TEXT PRIMARY KEY,
-      value TEXT
-    );
-    CREATE TABLE IF NOT EXISTS player_match_strength (
-      match_id INTEGER NOT NULL REFERENCES matches(id) ON DELETE CASCADE,
-      player_name TEXT NOT NULL,
-      weighted_damage REAL NOT NULL DEFAULT 0,
-      effective_deaths REAL NOT NULL DEFAULT 1,
-      strength REAL NOT NULL DEFAULT 0,
-      is_legacy INTEGER NOT NULL DEFAULT 1,
-      PRIMARY KEY (match_id, player_name)
-    );
-  `)
+  raw.exec(readFileSync(new URL('../schema_recommend.sql', import.meta.url), 'utf8'))
+  raw.exec(readFileSync(new URL('../schema_d1.sql', import.meta.url), 'utf8'))
 
   const db = {
     prepare(sql) {
@@ -438,7 +375,7 @@ test('recomputeOverallStrength enforces >=15k damage, >=5 matches, and Bayesian 
   // 6-match <15k damage with timeline entry: excluded by pl.damage >= 15000
   seedPlayer('LowDamageCheeser', 6, 8000, 2.50, true)
 
-  await recomputeOverallStrength(db)
+  await fullBackfill(db)
   const rows = raw.prepare("SELECT rank, player_name, value, sample_size FROM leaderboards WHERE category = 'strength:overall' ORDER BY rank").all()
   assert.equal(rows.length, 2)
   assert.equal(rows[0].player_name, 'Veteran')

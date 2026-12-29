@@ -1,3 +1,4 @@
+import { publicGet } from '../_lib/publicCache.js'
 import { applyPerspective } from '../_lib/ttdm.js'
 const TITAN_TYPES = ['pilot','legion','ronin','northstar','scorch','tone','monarch','ion','unknown']
 const PAGE_SIZE = 8
@@ -49,7 +50,9 @@ function parseATTBinaryTimeline(base64Str) {
   return samples
 }
 
-export async function onRequestGet(context) {
+export const onRequestGet = publicGet(query, p => p.get('cursor') ? 600 : 15, ['name','cursor','offset'])
+
+async function query(context) {
   const { env } = context
   const db = env.DB
   const url = new URL(context.request.url)
@@ -71,17 +74,20 @@ export async function onRequestGet(context) {
       redirectedFrom = name
     }
 
+    const cursor = url.searchParams.get('cursor')
+    const parts = cursor?.match(/^(\d{4}-\d\d-\d\d \d\d:\d\d:\d\d)\|(\d+)$/)
+    if (cursor && (!parts || !Number.isSafeInteger(Number(parts[2])) || offset)) {
+      return Response.json({ok:false,error:'Invalid cursor'}, {status:400})
+    }
     const matchRows = await db.prepare(
-      `SELECT DISTINCT p.match_id, m.uploaded_at, m.mode, m.players_hash GLOB 'eaststar:*' AS is_server
-       FROM players p
-       JOIN matches m ON m.id = p.match_id
-       WHERE p.name COLLATE NOCASE = ? COLLATE NOCASE
-       ORDER BY m.uploaded_at DESC, p.match_id DESC
-       LIMIT ? OFFSET ?`
-    ).bind(actualName, PAGE_SIZE + 1, offset).all()
+      `SELECT p.match_id,p.uploaded_at,m.mode,m.players_hash GLOB 'eaststar:*' AS is_server
+       FROM player_match_index p JOIN matches m ON m.id=p.match_id
+       WHERE p.player_name=? ${parts ? 'AND (p.uploaded_at,p.match_id)<(?,?)' : ''}
+       ORDER BY p.uploaded_at DESC,p.match_id DESC LIMIT ? OFFSET ?`
+    ).bind(actualName,...(parts ? [parts[1],Number(parts[2])] : []),PAGE_SIZE+1,offset).all()
 
     if (!matchRows.results.length) {
-      return Response.json({ ok: true, matches: [], has_more: false })
+      return Response.json({ ok: true, matches: [], has_more: false, next_cursor: null })
     }
 
     const has_more = matchRows.results.length > PAGE_SIZE
@@ -91,8 +97,10 @@ export async function onRequestGet(context) {
     const [players, timelines, matchMetadata] = await db.batch([
       db.prepare(`SELECT match_id, name, kills, deaths, damage, team, score, effective_deaths, damage_breakdown FROM players
         WHERE match_id IN (${slots}) ORDER BY id`).bind(...ids),
-      db.prepare(`SELECT match_id, sample_detail, score_rank FROM timelines
-        WHERE match_id IN (${slots}) AND uploader_name COLLATE NOCASE = ? ORDER BY id`).bind(...ids, actualName),
+      db.prepare(`SELECT match_id, sample_detail, score_rank FROM match_buffer
+        WHERE match_id IN (${slots}) AND uploader_name = ? UNION ALL
+        SELECT match_id,sample_detail,score_rank FROM timelines
+        WHERE match_id IN (${slots}) AND uploader_name COLLATE NOCASE=?`).bind(...ids,actualName,...ids,actualName),
       db.prepare(`SELECT match_id, map, match_duration, final_score_a, final_score_b, result, local_player_name
         FROM att_meta WHERE match_id IN (${slots})`).bind(...ids)
     ])
@@ -137,7 +145,7 @@ export async function onRequestGet(context) {
         matchObj.result = meta.result
         matchObj.local_player_name = meta.local_player_name
       }
-      if (!isATT) applyPerspective(matchObj, actualName, !!row.is_server)
+      if (!isATT || row.is_server) applyPerspective(matchObj, actualName, !!row.is_server)
       if (isATT && timelineRow && timelineRow.score_rank != null) {
         matchObj.score_rank = timelineRow.score_rank
       }
@@ -145,7 +153,8 @@ export async function onRequestGet(context) {
       matches.push(matchObj)
     }
 
-    const result = { ok: true, matches, has_more }
+    const last = pageRows.at(-1)
+    const result = { ok: true, matches, has_more, next_cursor: has_more ? `${last.uploaded_at}|${last.match_id}` : null }
     if (redirectedFrom) {
       result.redirected_from = redirectedFrom
       result.actual_name = actualName

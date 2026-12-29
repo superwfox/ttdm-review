@@ -1,6 +1,6 @@
 import { identity, cleanupClient } from '../../_lib/ttdm.js'
 import { parseATTBinaryTimeline, parseBinaryTimeline } from '../../_lib/timeline.js'
-import { computeAndSaveMatchStrengths, computeTitanStatsFromSamples, insertTitanStats, refreshLeaderboard } from '../../_lib/leaderboard.js'
+import { scheduleSettlement } from '../../_lib/settlement.js'
 import { validateDamageBreakdown } from '../../_lib/strength.js'
 
 const maxBytes = 2 * 1024 * 1024
@@ -137,8 +137,8 @@ export async function onRequestPost(context) {
   const db = env.DB
   const matchKey = `eaststar:${id}:${body.source_match_id}`
   try {
-    const keys = isATT ? [null, null, null] : identity(normalizedPlayers, body, received - body.duration_seconds)
-    const [, match, , , inserted, removed] = await db.batch([
+    const keys = identity(normalizedPlayers, body, received - body.duration_seconds)
+    const [, match] = await db.batch([
       db.prepare('INSERT OR IGNORE INTO matches (players_hash, mode, ttdm_start, ttdm_roster, ttdm_stats) VALUES (?, ?, ?, ?, ?)')
         .bind(matchKey, isATT ? 'att' : null, ...keys),
       db.prepare('SELECT id FROM matches WHERE players_hash = ?').bind(matchKey),
@@ -158,20 +158,10 @@ export async function onRequestPost(context) {
         AND EXISTS (SELECT 1 FROM players WHERE match_id = m.id AND name = entry.key)
         RETURNING uploader_name`).bind(JSON.stringify(Object.fromEntries(
         [...timelines].map(([player, info]) => [player, info.base64]))), matchKey),
-      ...(!isATT && keys[1] ? cleanupClient(db, matchKey) : [])
+      ...(keys[1] ? cleanupClient(db, matchKey) : [])
     ])
     const matchId = match.results[0].id
-    if (inserted.results.length || removed?.results.length) context.waitUntil((async () => {
-      if (!isATT) await computeAndSaveMatchStrengths(env, matchId)
-      const touched = new Set(removed?.results.map(row => row.titan_type) || [])
-      for (const { uploader_name } of inserted.results) {
-        const { samples } = timelines.get(uploader_name)
-        const stats = computeTitanStatsFromSamples(samples, !isATT && 'delta_damage' in samples[0])
-        await insertTitanStats(db, matchId, uploader_name, stats)
-        for (const stat of stats) touched.add(stat.titan_type)
-      }
-      await refreshLeaderboard(env, [...touched])
-    })().catch(error => console.error('EastStar leaderboard update failed', error.message)))
+    scheduleSettlement(context, matchId)
     return Response.json({ ok: true, match_id: matchId })
   } catch (error) {
     console.error('EastStar match write failed', error.message)
