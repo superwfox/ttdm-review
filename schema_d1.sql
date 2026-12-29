@@ -12,7 +12,7 @@ CREATE TABLE IF NOT EXISTS player_match_index (
   PRIMARY KEY(match_id,player_name)
 ) WITHOUT ROWID;
 CREATE INDEX IF NOT EXISTS player_recent ON player_match_index(player_name,uploaded_at DESC,match_id DESC);
-CREATE INDEX IF NOT EXISTS nick_player ON nicknames(player_name COLLATE NOCASE,id);
+CREATE INDEX IF NOT EXISTS nick_active_by_id ON nicknames(id,player_name,nickname) WHERE nickname IS NOT NULL AND nickname <> '';
 CREATE INDEX IF NOT EXISTS stats_primary_titan ON timeline_titan_stats(match_id,uploader_name COLLATE NOCASE,sample_count DESC);
 CREATE TRIGGER IF NOT EXISTS history_add AFTER INSERT ON players BEGIN
   INSERT OR IGNORE INTO player_match_index SELECT NEW.match_id,NEW.name,uploaded_at FROM matches WHERE id=NEW.match_id;

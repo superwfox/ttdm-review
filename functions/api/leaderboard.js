@@ -20,8 +20,8 @@ async function readBoards(context) {
     // Ordered by id ASC so later (more recent) rows overwrite earlier ones.
     const nickRes = await db.prepare(
       `SELECT player_name, nickname
-       FROM nicknames INDEXED BY nick_player
-       WHERE player_name COLLATE NOCASE IN (SELECT player_name FROM leaderboards) AND nickname IS NOT NULL
+       FROM nicknames INDEXED BY nick_active_by_id
+       WHERE nickname IS NOT NULL AND nickname <> ''
        ORDER BY id ASC`
     ).all()
 
