@@ -1,6 +1,7 @@
 <script setup>
 import { ref, computed, watch } from 'vue'
 import { Line } from 'vue-chartjs'
+import { computeMatchStrengths } from '../../functions/_lib/strength.js'
 
 const props = defineProps({
   match: { type: Object, required: true },
@@ -16,6 +17,9 @@ const props = defineProps({
 const expanded = ref(false)
 const perLifeDamage = ref(false)
 const chartExpanded = ref(false)
+const metrics = ref(true)
+const hasMetrics = computed(() => props.playerStat?.isLegacy === false)
+watch(() => props.match.id, () => { metrics.value = true })
 
 // Active chart data switches based on per-life toggle
 const activeChartData = computed(() =>
@@ -78,15 +82,20 @@ function toggleExpand() {
 }
 
 const sortedPlayers = computed(() => {
-  const list = props.enrichedPlayers || props.match.players; if (!list) return []
-  return [...list].map(p => { const rawAvg = p.rawAvg ?? (p.deaths > 0 ? Math.round(p.damage / p.deaths) : p.damage); const strength = typeof p.strength === 'number' ? p.strength : 0; return { ...p, rawAvg, avg: rawAvg, strength, strengthPct: p.strengthPct ?? Math.round(strength * 100) } }).sort((a, b) => (b.strength - a.strength) || (b.rawAvg - a.rawAvg))
-
-
-
-
-
-
+  const weighted = hasMetrics.value && metrics.value
+  // Recompute the team baseline as well as each player's average in raw mode.
+  const rows = hasMetrics.value && !metrics.value
+    ? computeMatchStrengths(props.match.players.map(p => ({ ...p, damage_breakdown: null, effective_deaths: null })))
+    : props.enrichedPlayers || props.match.players
+  return rows.map(p => weighted && !p.isLegacy
+    ? { ...p, avg: Math.round(p.playerAvg), damage: Math.round(p.weightedDamage),
+        deaths: Number(p.effectiveDeaths.toFixed(2)) }
+    : { ...p, avg: p.rawAvg ?? p.avg }
+  ).sort((a, b) => b.strength - a.strength || b.avg - a.avg)
 })
+
+const personal = computed(() => props.playerStat &&
+  sortedPlayers.value.find(p => p.name === props.playerStat.name))
 
 function formatStat(value) {
   return Number(value || 0).toLocaleString('en-US')
@@ -268,10 +277,10 @@ const chartKey = computed(() =>
         <span v-if="finalScoreText" class="match-score">{{ finalScoreText }}</span>
       </div>
 
-      <template v-if="playerStat">
+      <template v-if="personal">
         <div class="stat-main">
           <div class="stat-main-left">
-            <span class="avg">{{ playerStat.strengthPct ?? Math.round((playerStat.strength || 0) * 100) }}%</span><span class="avg-raw">({{ formatStat(playerStat.rawAvg ?? playerStat.avg) }})</span>
+            <span class="avg">{{ personal.strengthPct }}%</span><span class="avg-raw">({{ formatStat(personal.avg) }})</span>
             <span class="avg-label">相对强度</span><span v-if="playerStat.isLegacy" class="old-badge" title="旧对局兼容算法">OLD</span>
           </div>
           <div class="titan-icons" v-if="match.timeline">
@@ -288,16 +297,16 @@ const chartKey = computed(() =>
         </div>
         <div class="stat-row">
           <div class="stat-item">
-            <span class="stat-value">{{ playerStat.kills }}</span>
+            <span class="stat-value">{{ personal.kills }}</span>
             <span class="stat-label">KILLS</span>
           </div>
           <div class="stat-item">
-            <span class="stat-value">{{ playerStat.deaths }}</span>
+            <span class="stat-value">{{ personal.deaths }}</span>
             <span class="stat-label">DEATHS</span>
           </div>
           <div class="stat-item">
             <span class="stat-value">
-              {{ playerStat.damage }}<template v-if="playerStat.damageTaken > 0"><span class="damage-taken" :class="{ 'damage-higher': playerStat.damage > playerStat.damageTaken, 'damage-lower': playerStat.damage < playerStat.damageTaken }">{{ playerStat.damage > playerStat.damageTaken ? '>' : playerStat.damage < playerStat.damageTaken ? '<' : '=' }}{{ formatStat(playerStat.damageTaken) }}</span></template>
+              {{ personal.damage }}<template v-if="playerStat.damageTaken > 0"><span class="damage-taken" :class="{ 'damage-higher': personal.damage > playerStat.damageTaken, 'damage-lower': personal.damage < playerStat.damageTaken }">{{ personal.damage > playerStat.damageTaken ? '>' : personal.damage < playerStat.damageTaken ? '<' : '=' }}{{ formatStat(playerStat.damageTaken) }}</span></template>
             </span>
             <span class="stat-label">DAMAGE</span>
           </div>
@@ -311,6 +320,20 @@ const chartKey = computed(() =>
 
       <!-- Card toggles area -->
       <div class="card-toggles">
+        <button
+          v-if="hasMetrics"
+          type="button"
+          class="toggle-checkbox toggle-metrics"
+          :class="{ checked: metrics }"
+          :aria-pressed="metrics"
+          aria-label="Metrics 数据"
+          :title="metrics ? '切换至原版数据' : '切换至 Metrics 数据'"
+          @click="metrics = !metrics"
+        >
+          <svg viewBox="0 0 24 24" class="check-svg" aria-hidden="true">
+            <path d="M2 12h5l3-9 4 18 3-9h5" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/>
+          </svg>
+        </button>
         <!-- Per-life damage toggle -->
         <div
           v-if="chartData"
@@ -364,7 +387,7 @@ const chartKey = computed(() =>
             :style="{ '--band-color': bandColor(p.team) }"
           >
             <span class="player-name" :title="p.name">{{ p.name }}</span>
-            <span class="player-avg">{{ p.strengthPct }}%({{ formatStat(p.rawAvg) }})</span>
+            <span class="player-avg">{{ p.strengthPct }}%({{ formatStat(p.avg) }})</span>
             <span class="player-kills">{{ formatStat(p.kills) }}</span>
             <span class="player-deaths">{{ formatStat(p.deaths) }}</span>
             <span class="player-damage">{{ formatStat(p.damage) }}</span>
@@ -598,6 +621,10 @@ const chartKey = computed(() =>
 }
 
 /* Per-life damage checkbox */
+.toggle-metrics {
+  padding: 4px;
+}
+
 .toggle-checkbox .check-svg {
   width: 14px;
   height: 14px;
